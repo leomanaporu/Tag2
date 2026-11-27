@@ -21,6 +21,27 @@ const addColumnIfMissing = (table, column, definition) => {
   }
 }
 
+const tenantTables = [
+  'users',
+  'password_reset_requests',
+  'customers',
+  'customer_sites',
+  'assets',
+  'task_templates',
+  'tasks',
+  'task_checklists',
+  'task_time_logs',
+  'task_photos',
+  'inventory_items',
+  'task_parts',
+  'quotes',
+  'worker_availability',
+  'notifications',
+  'audit_log',
+  'page_views',
+  'user_reports',
+]
+
 export const initDb = () => {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -44,6 +65,15 @@ export const initDb = () => {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS companies (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      serial_hash TEXT UNIQUE,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -51,12 +81,39 @@ export const initDb = () => {
       ip_address TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       expires_at INTEGER NOT NULL,
-      superuser_verified_at INTEGER NOT NULL DEFAULT 0
+      superuser_verified_at INTEGER NOT NULL DEFAULT 0,
+      last_seen_at INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS company_settings (
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (company_id, key)
+    );
+
+    CREATE TABLE IF NOT EXISTS page_views (
+      id INTEGER PRIMARY KEY,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      page_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_reports (
+      id INTEGER PRIMARY KEY,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      submitted_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL CHECK (type IN ('bug', 'suggestion')),
+      subject TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'New',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS company_registration (
@@ -137,7 +194,7 @@ export const initDb = () => {
       lat REAL,
       lng REAL,
       fee REAL NOT NULL DEFAULT 0 CHECK (fee >= 0),
-      status TEXT NOT NULL DEFAULT 'Scheduled',
+      status TEXT NOT NULL DEFAULT 'In Action',
       priority TEXT NOT NULL DEFAULT 'Normal',
       assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
       prerequisite_task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
@@ -288,6 +345,7 @@ export const initDb = () => {
   addColumnIfMissing('sessions', 'ip_address', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing('sessions', 'created_at', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing('sessions', 'superuser_verified_at', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('sessions', 'last_seen_at', 'INTEGER NOT NULL DEFAULT 0')
   db.exec("UPDATE sessions SET created_at = datetime('now') WHERE created_at = ''")
 
   addColumnIfMissing('audit_log', 'target_type', "TEXT NOT NULL DEFAULT 'task'")
@@ -348,7 +406,7 @@ export const initDb = () => {
         lat REAL,
         lng REAL,
         fee REAL NOT NULL DEFAULT 0 CHECK (fee >= 0),
-        status TEXT NOT NULL DEFAULT 'Scheduled',
+        status TEXT NOT NULL DEFAULT 'In Action',
         priority TEXT NOT NULL DEFAULT 'Normal',
         assigned_to INTEGER,
         prerequisite_task_id INTEGER,
@@ -390,7 +448,7 @@ export const initDb = () => {
       )
       SELECT
         id, date, customer, location, fee,
-        CASE WHEN lower(status) = 'done' THEN 'Completed' ELSE 'Scheduled' END,
+        CASE WHEN lower(status) = 'done' THEN 'Finished' ELSE 'In Action' END,
         CASE
           WHEN lower(payment_state) = 'paid' THEN 'Paid'
           WHEN lower(payment_state) = 'pending_admin' THEN 'Pending Admin'
@@ -446,9 +504,170 @@ export const initDb = () => {
   for (const [k, v] of Object.entries(defaultSettings)) {
     insertSetting.run(k, v)
   }
+
+  const legacySerial = db.prepare('SELECT serial_hash FROM company_registration WHERE id = 1').get()?.serial_hash || null
+  let firstCompany = db.prepare('SELECT id FROM companies ORDER BY id LIMIT 1').get()
+  if (!firstCompany) {
+    const companyName = db.prepare("SELECT value FROM settings WHERE key = 'company_name'").get()?.value || 'First company'
+    const result = db.prepare('INSERT INTO companies (name, serial_hash) VALUES (?, ?)').run(companyName, legacySerial)
+    firstCompany = { id: result.lastInsertRowid }
+  } else if (legacySerial) {
+    db.prepare('UPDATE companies SET serial_hash = COALESCE(serial_hash, ?) WHERE id = ?')
+      .run(legacySerial, firstCompany.id)
+  }
+
+  for (const table of tenantTables) {
+    addColumnIfMissing(table, 'company_id', `INTEGER DEFAULT ${firstCompany.id}`)
+  }
+
+  const assignLegacyRows = db.transaction(() => {
+    for (const table of tenantTables) {
+      if (table === 'password_reset_requests') {
+        db.exec(`UPDATE ${table} SET company_id = COALESCE((SELECT company_id FROM users WHERE users.id = ${table}.user_id), ${firstCompany.id}) WHERE company_id IS NULL`)
+      } else if (table === 'worker_availability' || table === 'notifications') {
+        db.exec(`UPDATE ${table} SET company_id = COALESCE((SELECT company_id FROM users WHERE users.id = ${table}.user_id), ${firstCompany.id}) WHERE company_id IS NULL`)
+      } else if (table === 'audit_log') {
+        db.exec(`UPDATE ${table} SET company_id = COALESCE((SELECT company_id FROM users WHERE users.id = ${table}.actor_user_id), ${firstCompany.id}) WHERE company_id IS NULL`)
+      } else if (table === 'page_views') {
+        db.exec(`UPDATE ${table} SET company_id = COALESCE((SELECT company_id FROM users WHERE users.id = ${table}.user_id), ${firstCompany.id}) WHERE company_id IS NULL`)
+      } else if (table === 'user_reports') {
+        db.exec(`UPDATE ${table} SET company_id = COALESCE((SELECT company_id FROM users WHERE users.id = ${table}.submitted_by), ${firstCompany.id}) WHERE company_id IS NULL`)
+      } else if (['task_checklists', 'task_time_logs', 'task_photos', 'task_parts'].includes(table)) {
+        db.exec(`UPDATE ${table} SET company_id = COALESCE((SELECT company_id FROM tasks WHERE tasks.id = ${table}.task_id), ${firstCompany.id}) WHERE company_id IS NULL`)
+      } else {
+        db.prepare(`UPDATE ${table} SET company_id = ? WHERE company_id IS NULL`).run(firstCompany.id)
+      }
+    }
+
+    db.prepare(`
+      INSERT OR IGNORE INTO company_settings (company_id, key, value)
+      SELECT ?, key, value FROM settings
+    `).run(firstCompany.id)
+    db.prepare('INSERT OR IGNORE INTO company_settings (company_id, key, value) VALUES (?, ?, ?)')
+      .run(firstCompany.id, 'company_name', db.prepare('SELECT name FROM companies WHERE id = ?').get(firstCompany.id).name)
+  })
+  assignLegacyRows()
+
+  db.exec(`
+    UPDATE tasks
+    SET status = CASE
+      WHEN lower(status) IN ('completed', 'finished', 'done') THEN 'Finished'
+      WHEN lower(status) = 'cancelled' THEN 'Cancelled'
+      ELSE 'In Action'
+    END
+    WHERE status NOT IN ('In Action', 'Finished', 'Cancelled')
+       OR status IN ('in action', 'finished', 'cancelled');
+  `)
+
+  const taskRelationMigrations = [
+    {
+      table: 'task_parts',
+      columns: 'id, task_id, inventory_item_id, item_name, quantity, unit_price, added_by, created_at, company_id',
+      createSql: `CREATE TABLE task_parts (
+        id INTEGER PRIMARY KEY,
+        task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        inventory_item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL,
+        item_name TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        unit_price REAL NOT NULL DEFAULT 0,
+        added_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        company_id INTEGER DEFAULT ${firstCompany.id}
+      )`,
+      cleanupSql: 'DELETE FROM task_parts WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = task_parts.task_id AND tasks.company_id = task_parts.company_id)',
+    },
+    {
+      table: 'quotes',
+      columns: 'id, task_id, customer_id, title, items, subtotal, tax_rate, total, status, created_by, created_at, company_id',
+      createSql: `CREATE TABLE quotes (
+        id INTEGER PRIMARY KEY,
+        task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+        customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        items TEXT NOT NULL DEFAULT '[]',
+        subtotal REAL NOT NULL DEFAULT 0,
+        tax_rate REAL NOT NULL DEFAULT 0,
+        total REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'Draft',
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        company_id INTEGER DEFAULT ${firstCompany.id}
+      )`,
+      cleanupSql: "UPDATE quotes SET task_id = NULL WHERE task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = quotes.task_id AND tasks.company_id = quotes.company_id)",
+    },
+  ]
+  const brokenTaskRelations = taskRelationMigrations.filter(({ table }) => (
+    db.pragma(`foreign_key_list(${table})`).some((foreignKey) => foreignKey.table === 'tasks_legacy')
+  ))
+  if (brokenTaskRelations.length) {
+    db.pragma('foreign_keys = OFF')
+    try {
+      db.transaction(() => {
+        for (const { table, columns, createSql } of brokenTaskRelations) {
+          db.exec(`DROP INDEX IF EXISTS idx_${table}_company_id`)
+          db.exec(`ALTER TABLE ${table} RENAME TO ${table}_legacy_task_fk`)
+          db.exec(createSql)
+          db.exec(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM ${table}_legacy_task_fk`)
+          db.exec(`DROP TABLE ${table}_legacy_task_fk`)
+        }
+      })()
+    } finally {
+      db.pragma('foreign_keys = ON')
+    }
+
+    for (const { cleanupSql } of brokenTaskRelations) {
+      db.exec(cleanupSql)
+    }
+  }
+
+  for (const table of tenantTables) {
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_company_id ON ${table}(company_id)`)
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS require_${table}_company_insert
+      BEFORE INSERT ON ${table}
+      WHEN NEW.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies WHERE id = NEW.company_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'A valid company workspace is required');
+      END;
+      CREATE TRIGGER IF NOT EXISTS require_${table}_company_update
+      BEFORE UPDATE OF company_id ON ${table}
+      WHEN NEW.company_id IS NULL OR NOT EXISTS (SELECT 1 FROM companies WHERE id = NEW.company_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'A valid company workspace is required');
+      END;
+    `)
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_last_seen_at ON sessions(last_seen_at)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_page_views_company_created ON page_views(company_id, created_at)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_user_reports_company_created ON user_reports(company_id, created_at)')
+
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS prevent_company_delete
+    BEFORE DELETE ON companies
+    BEGIN
+      SELECT RAISE(ABORT, 'Company workspaces cannot be deleted; deactivate them instead');
+    END;
+    CREATE TRIGGER IF NOT EXISTS prevent_company_id_change
+    BEFORE UPDATE OF id ON companies
+    WHEN NEW.id != OLD.id
+    BEGIN
+      SELECT RAISE(ABORT, 'Company workspace ids cannot be changed');
+    END;
+    CREATE TRIGGER IF NOT EXISTS prevent_superuser_company_deactivation
+    BEFORE UPDATE OF active ON companies
+    WHEN NEW.active = 0 AND EXISTS (
+      SELECT 1 FROM users WHERE company_id = OLD.id AND role = 'superuser'
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'The platform superuser workspace cannot be deactivated');
+    END;
+  `)
 }
 
-export const getSettingsMap = () => {
-  const rows = db.prepare('SELECT key, value FROM settings').all()
+export const getDefaultCompanyId = () => db.prepare('SELECT id FROM companies ORDER BY id LIMIT 1').get()?.id || null
+
+export const getSettingsMap = (companyId = getDefaultCompanyId()) => {
+  if (!companyId) return {}
+  const rows = db.prepare('SELECT key, value FROM company_settings WHERE company_id = ?').all(companyId)
   return Object.fromEntries(rows.map((r) => [r.key, r.value]))
 }

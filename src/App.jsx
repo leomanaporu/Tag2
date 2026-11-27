@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useEffect, useRef } from 'react'
 
-const STATUSES = ['Draft', 'Unassigned', 'Scheduled', 'En Route', 'In Progress', 'On Hold', 'Pending Review', 'Completed']
+const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
 
 export default function App() {
@@ -21,9 +21,11 @@ export default function App() {
   const [notifications, setNotifications] = useState([])
   const [kpis, setKpis] = useState(null)
   const [productivity, setProductivity] = useState([])
+  const [todayAssignments, setTodayAssignments] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
+  const [taskPage, setTaskPage] = useState('active')
   
-  // Search modal (Ctrl+K)
+  // Search modal (Ctrl+F)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState({ tasks: [], customers: [], users: [] })
@@ -71,10 +73,10 @@ export default function App() {
     }
   }, [])
 
-  // Ctrl+K Global Search
+  // Ctrl+F Global Search
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         setSearchOpen((prev) => !prev)
       }
@@ -110,6 +112,7 @@ export default function App() {
     fetch('/api/analytics/dashboard').then((r) => r.json()).then((d) => {
       setKpis(d.kpis)
       setProductivity(d.productivity || [])
+      setTodayAssignments(d.todayAssignments || [])
     })
     if (['superuser', 'admin'].includes(currentUser.role)) {
       fetch('/api/audit-log').then((r) => r.json()).then((d) => setAuditLogs(d.logs || []))
@@ -123,6 +126,23 @@ export default function App() {
   useEffect(() => {
     refreshData()
   }, [refreshData])
+
+  const selectedTaskId = selectedTask?.id
+  useEffect(() => {
+    if (!currentUser || currentUser.must_change_password || (currentUser.role === 'superuser' && !superuserVerified)) return
+    const page = selectedTaskId
+      ? 'Task Details'
+      : activeTab === 'tasks' && taskPage !== 'active'
+        ? taskPage === 'cancelled' ? 'Cancelled Jobs' : 'Finished Jobs'
+        : ({ inventory: 'Expenses', report: 'Report', database: 'Database' }[activeTab] || activeTab[0].toUpperCase() + activeTab.slice(1))
+    fetch('/api/analytics/page-view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page }),
+    }).then((response) => {
+      if (!response.ok) console.error('Could not record page view:', response.status)
+    }).catch((error) => console.error('Could not record page view:', error))
+  }, [activeTab, currentUser, selectedTaskId, superuserVerified, taskPage])
 
   // Instant Search Handler
   useEffect(() => {
@@ -293,38 +313,39 @@ export default function App() {
         ? handlePasswordResetRequest
         : handleLogin
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 20 }}>
-        <div className="card" style={{ maxWidth: 420, width: '100%', padding: 32 }}>
-          <div style={{ textAlign: 'center', marginBottom: 24 }}>
-            <h1 style={{ color: 'var(--brand-color)', margin: 0, fontSize: '2rem' }}>TaskIT</h1>
-            <p style={{ color: 'var(--text-muted)' }}>Field Service & Operations</p>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
+        <div className="card" style={{ maxWidth: 420, width: '100%', padding: '40px 36px' }}>
+          {/* Brand */}
+          <div style={{ textAlign: 'center', marginBottom: 32 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 48, height: 48, background: 'var(--brand-soft)', borderRadius: 12, marginBottom: 16 }}>
+              <span style={{ fontSize: '1.5rem' }}>⚡</span>
+            </div>
+            <h1 style={{ color: 'var(--brand-color)', margin: '0 0 6px', fontSize: '1.75rem', letterSpacing: '-0.03em' }}>TaskIT</h1>
+            <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '0.9rem' }}>Field Service &amp; Operations</p>
           </div>
-          {authError && <div style={{ color: '#ef4444', marginBottom: 16, fontSize: '0.9rem' }}>{authError}</div>}
-          {authNotice && <div style={{ color: '#10b981', marginBottom: 16, fontSize: '0.9rem' }} role="status">{authNotice}</div>}
-          <h2 style={{ margin: '0 0 16px' }}>
-            {authMode === 'register' ? 'Request a worker account' : authMode === 'forgot' ? 'Forgot password' : 'Sign in'}
+
+          {/* Alerts */}
+          {authError  && <div className="alert alert-error"  style={{ marginBottom: 20 }}>⚠ {authError}</div>}
+          {authNotice && <div className="alert alert-success" style={{ marginBottom: 20 }} role="status">✓ {authNotice}</div>}
+
+          <h2 style={{ margin: '0 0 20px', fontSize: '1.1rem' }}>
+            {authMode === 'register' ? 'Request a worker account' : authMode === 'forgot' ? 'Reset your password' : 'Sign in to your account'}
           </h2>
+
           <form onSubmit={authSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {authMode === 'register' && (
-              <div>
-                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Full name</label>
-                <input type="text" required minLength="2" maxLength="100" value={registrationName} onChange={(event) => setRegistrationName(event.target.value)} style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }} />
+              <div className="form-group">
+                <label>Full name</label>
+                <input type="text" required minLength="2" maxLength="100" value={registrationName} onChange={(event) => setRegistrationName(event.target.value)} placeholder="Jane Smith" />
               </div>
             )}
-            <div>
-              <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Email Address</label>
-              <input
-                type="email"
-                required
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                autoComplete="username"
-                style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }}
-              />
+            <div className="form-group">
+              <label>Email address</label>
+              <input type="email" required value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} autoComplete="username" placeholder="you@company.com" />
             </div>
             {authMode !== 'forgot' && (
-              <div>
-                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Password</label>
+              <div className="form-group">
+                <label>Password</label>
                 <input
                   type="password"
                   required
@@ -332,42 +353,39 @@ export default function App() {
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
                   autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                  style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }}
+                  placeholder={authMode === 'register' ? 'At least 12 characters' : '••••••••'}
                 />
               </div>
             )}
             {authMode === 'register' && (
-              <div>
-                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Input Company Serial</label>
-                <input type="text" required value={companySerial} onChange={(event) => setCompanySerial(event.target.value)} autoComplete="off" style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }} />
+              <div className="form-group">
+                <label>Company serial</label>
+                <input type="text" required value={companySerial} onChange={(event) => setCompanySerial(event.target.value)} autoComplete="off" placeholder="Provided by your admin" />
               </div>
             )}
             {needsTotp && authMode === 'login' && (
-              <div>
-                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>2FA / Authenticator Code</label>
-                <input
-                  type="text"
-                  placeholder="6-digit code"
-                  value={authTotp}
-                  onChange={(e) => setAuthTotp(e.target.value)}
-                  style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }}
-                />
+              <div className="form-group">
+                <label>Authenticator code</label>
+                <input type="text" inputMode="numeric" placeholder="6-digit code" value={authTotp} onChange={(e) => setAuthTotp(e.target.value)} />
               </div>
             )}
-            <button type="submit" disabled={authBusy} className="btn btn-primary" style={{ justifyContent: 'center', marginTop: 8 }}>
-              {authBusy ? 'Please wait…' : authMode === 'register' ? 'Request account' : authMode === 'forgot' ? 'Request password help' : needsTotp ? 'Verify 2FA' : 'Sign In'}
+            <button type="submit" disabled={authBusy} className="btn btn-primary btn-lg" style={{ justifyContent: 'center', marginTop: 4 }}>
+              {authBusy ? 'Please wait…' : authMode === 'register' ? 'Request account' : authMode === 'forgot' ? 'Request password help' : needsTotp ? 'Verify code' : 'Sign in'}
             </button>
           </form>
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginTop: 16, fontSize: '0.85rem' }}>
+
+          <hr className="divider" style={{ margin: '20px 0' }} />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             {authMode !== 'login'
-              ? <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>Back to sign in</button>
+              ? <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>← Back to sign in</button>
               : <>
                   <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('register'); setAuthError(''); setAuthNotice('') }}>Create worker account</button>
                   <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthNotice('') }}>Forgot password?</button>
                 </>}
           </div>
-          {authMode === 'register' && <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: 0 }}>A company admin must approve worker registrations before sign-in.</p>}
-          {authMode === 'forgot' && <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: 0 }}>An admin can review worker/admin requests and issue a temporary password. Superuser recovery is owner-only.</p>}
+          {authMode === 'register' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>A company admin must approve your registration before you can sign in.</p>}
+          {authMode === 'forgot' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>Your admin will issue a temporary password. Superuser recovery is owner-only.</p>}
         </div>
       </div>
     )
@@ -375,16 +393,28 @@ export default function App() {
 
   if (currentUser.must_change_password) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 20 }}>
-        <form className="card" onSubmit={handlePasswordChange} style={{ maxWidth: 420, width: '100%', padding: 32, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <h2 style={{ margin: 0 }}>Choose a new password</h2>
-          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Your administrator issued a temporary password. Replace it to continue.</p>
-          {passwordChangeError && <div style={{ color: '#ef4444' }} role="alert">{passwordChangeError}</div>}
-          <input type="password" autoComplete="current-password" placeholder="Temporary password" minLength="12" required value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} />
-          <input type="password" autoComplete="new-password" placeholder="New password (at least 12 characters)" minLength="12" required value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} />
-          <input type="password" autoComplete="new-password" placeholder="Confirm new password" minLength="12" required value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} />
-          <button type="submit" className="btn btn-primary">Change password</button>
-          <button type="button" className="btn" onClick={handleLogout}>Log out</button>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
+        <form className="card" onSubmit={handlePasswordChange} style={{ maxWidth: 420, width: '100%', padding: '40px 36px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ textAlign: 'center', marginBottom: 8 }}>
+            <div style={{ fontSize: '2rem', marginBottom: 8 }}>🔐</div>
+            <h2 style={{ margin: '0 0 6px' }}>Choose a new password</h2>
+            <p style={{ margin: 0, fontSize: '0.9rem' }}>Your administrator issued a temporary password. Replace it to continue.</p>
+          </div>
+          {passwordChangeError && <div className="alert alert-error" role="alert">⚠ {passwordChangeError}</div>}
+          <div className="form-group">
+            <label>Temporary password</label>
+            <input type="password" autoComplete="current-password" placeholder="Enter temporary password" minLength="12" required value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} />
+          </div>
+          <div className="form-group">
+            <label>New password</label>
+            <input type="password" autoComplete="new-password" placeholder="At least 12 characters" minLength="12" required value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} />
+          </div>
+          <div className="form-group">
+            <label>Confirm new password</label>
+            <input type="password" autoComplete="new-password" placeholder="Repeat new password" minLength="12" required value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} />
+          </div>
+          <button type="submit" className="btn btn-primary btn-lg" style={{ justifyContent: 'center' }}>Set new password</button>
+          <button type="button" className="btn" style={{ justifyContent: 'center' }} onClick={handleLogout}>Log out</button>
         </form>
       </div>
     )
@@ -392,106 +422,222 @@ export default function App() {
 
   if (currentUser.role === 'superuser' && !superuserVerified) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 20 }}>
-        <form className="card" onSubmit={handleSuperuserReauth} style={{ maxWidth: 420, width: '100%', padding: 32, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <h2 style={{ margin: 0 }}>Confirm superuser access</h2>
-          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Enter the superuser entrance password before opening superuser controls.</p>
-          {authError && <div style={{ color: '#ef4444' }} role="alert">{authError}</div>}
-          <input type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
-          <button type="submit" disabled={authBusy} className="btn btn-primary">{authBusy ? 'Please wait…' : 'Continue'}</button>
-          <button type="button" className="btn" onClick={handleLogout}>Log out</button>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
+        <form className="card" onSubmit={handleSuperuserReauth} style={{ maxWidth: 400, width: '100%', padding: '40px 36px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ textAlign: 'center', marginBottom: 8 }}>
+            <div style={{ fontSize: '2rem', marginBottom: 8 }}>🛡️</div>
+            <h2 style={{ margin: '0 0 6px' }}>Superuser access</h2>
+            <p style={{ margin: 0, fontSize: '0.9rem' }}>Enter the entrance password to open superuser controls.</p>
+          </div>
+          {authError && <div className="alert alert-error" role="alert">⚠ {authError}</div>}
+          <div className="form-group">
+            <label>Entrance password</label>
+            <input type="password" autoComplete="current-password" placeholder="••••••••" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
+          </div>
+          <button type="submit" disabled={authBusy} className="btn btn-primary btn-lg" style={{ justifyContent: 'center' }}>{authBusy ? 'Please wait…' : 'Enter superuser panel'}</button>
+          <button type="button" className="btn" style={{ justifyContent: 'center' }} onClick={handleLogout}>Log out</button>
         </form>
       </div>
     )
   }
 
+  const TAB_CONFIG = [
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'tasks',     label: 'Tasks'     },
+    { id: 'inventory', label: 'Expenses'  },
+    { id: 'team',      label: 'Team'      },
+    { id: 'settings',  label: 'Settings'  },
+    { id: 'reports',   label: 'Reports',  spacer: true },
+    { id: 'help',      label: 'Help'      },
+  ]
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
-      {/* Top Navbar */}
-      <header style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border-color)', padding: '12px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'sticky', top: 0, zIndex: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ color: 'var(--brand-color)', fontWeight: 800, fontSize: '1.25rem' }}>{settings.company_name || 'TaskIT'}</span>
-            {!isOnline && <span className="badge badge-urgent">Offline Mode</span>}
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: 'var(--bg-primary)' }}>
+
+      {/* ── Top Navbar ───────────────────────────────── */}
+      <header style={{
+        background: 'var(--bg-surface)',
+        borderBottom: '1px solid var(--border-color)',
+        padding: '0 28px',
+        height: 56,
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        position: 'sticky',
+        top: 0,
+        zIndex: 20,
+        boxShadow: 'var(--shadow-xs)',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              width: 30, height: 30, background: 'var(--brand-color)', borderRadius: 8,
+              color: '#fff', fontWeight: 800, fontSize: '0.9rem',
+            }}>T</span>
+            <span style={{ fontWeight: 700, fontSize: '1rem', letterSpacing: '-0.01em' }}>
+              {settings.company_name || 'TaskIT'}
+            </span>
           </div>
-          <button className="btn btn-sm" onClick={() => setSearchOpen(true)} style={{ color: 'var(--text-muted)', gap: 8 }}>
-            <span>🔍 Search (Ctrl+K)</span>
+
+          {/* Search pill */}
+          <button
+            onClick={() => setSearchOpen(true)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 10,
+              padding: '7px 14px', borderRadius: 8,
+              background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
+              color: 'var(--text-muted)', fontSize: '0.85rem', cursor: 'pointer',
+              minWidth: 200,
+            }}
+          >
+            <span>🔍</span>
+            <span style={{ flex: 1 }}>Search…</span>
+            <kbd style={{ fontSize: '0.72rem', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 4, padding: '1px 5px', color: 'var(--text-subtle)' }}>⌘K</kbd>
           </button>
         </div>
-        
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          {/* Notifications bell */}
-          <div style={{ position: 'relative' }}>
-            <button className="btn btn-sm" onClick={() => {
-              fetch('/api/notifications/read-all', { method: 'POST' })
-              setNotifications(notifications.map((n) => ({ ...n, is_read: 1 })))
-            }}>
-              🔔 {notifications.filter((n) => !n.is_read).length > 0 && (
-                <span style={{ background: 'var(--brand-color)', color: '#fff', borderRadius: 99, padding: '1px 5px', fontSize: '0.7rem' }}>
-                  {notifications.filter((n) => !n.is_read).length}
-                </span>
-              )}
-            </button>
-          </div>
 
-          {/* Theme Switcher */}
-          <select value={theme} onChange={(e) => setTheme(e.target.value)} style={{ padding: '4px 8px', borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
+        {/* Right controls */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {/* Notifications */}
+          <button className="btn btn-sm" style={{ position: 'relative' }} onClick={() => {
+            fetch('/api/notifications/read-all', { method: 'POST' })
+            setNotifications(notifications.map((n) => ({ ...n, is_read: 1 })))
+          }}>
+            🔔
+            {notifications.filter((n) => !n.is_read).length > 0 && (
+              <span style={{
+                position: 'absolute', top: 2, right: 2,
+                background: 'var(--brand-color)', color: '#fff',
+                borderRadius: 99, padding: '0 4px', fontSize: '0.65rem', fontWeight: 700,
+                lineHeight: '14px', minWidth: 14, textAlign: 'center',
+              }}>
+                {notifications.filter((n) => !n.is_read).length}
+              </span>
+            )}
+          </button>
+
+          {/* Theme */}
+          <select value={theme} onChange={(e) => setTheme(e.target.value)} style={{
+            padding: '5px 8px', borderRadius: 7, fontSize: '0.82rem',
+            background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
+          }}>
             <option value="dark">🌙 Dark</option>
             <option value="light">☀️ Light</option>
-            <option value="high-contrast">⚡ High Contrast</option>
+            <option value="high-contrast">⚡ Contrast</option>
           </select>
 
-          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            {currentUser.name} ({currentUser.role})
-          </span>
-          <button className="btn btn-sm" onClick={handleLogout}>Log Out</button>
+          {/* User chip */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            padding: '5px 12px', borderRadius: 8,
+            background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
+            fontSize: '0.82rem',
+          }}>
+            <span style={{
+              width: 24, height: 24, borderRadius: '50%',
+              background: 'var(--brand-soft)', color: 'var(--brand-color)',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              fontWeight: 700, fontSize: '0.75rem',
+            }}>
+              {currentUser.name?.[0]?.toUpperCase()}
+            </span>
+            <span style={{ fontWeight: 500 }}>{currentUser.name}</span>
+            <span style={{ color: 'var(--text-subtle)', textTransform: 'capitalize' }}>· {currentUser.role}</span>
+          </div>
+
+          <button className="btn btn-sm" onClick={handleLogout}>Sign out</button>
         </div>
       </header>
 
-      {/* Main Tabs Navigation */}
-      <nav style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border-color)', padding: '0 24px', display: 'flex', gap: 16 }}>
-        {['dashboard', 'tasks', 'inventory', 'team', 'settings', 'reports', 'help'].map((tab) => (
+      {/* ── Tab Navigation ───────────────────────────── */}
+      <nav style={{
+        background: 'var(--bg-surface)',
+        borderBottom: '1px solid var(--border-color)',
+        padding: '0 28px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 2,
+        overflowX: 'auto',
+      }}>
+        {TAB_CONFIG.map((tab) => (
           <button
-            key={tab}
-            onClick={() => { setActiveTab(tab); setSelectedTask(null) }}
+            key={tab.id}
+            onClick={() => { setActiveTab(tab.id); setSelectedTask(null); if (tab.id === 'tasks') setTaskPage?.('active') }}
             style={{
-              padding: '12px 6px',
-              background: 'none',
-              border: 'none',
-              borderBottom: activeTab === tab ? '2px solid var(--brand-color)' : '2px solid transparent',
-              color: activeTab === tab ? 'var(--text-main)' : 'var(--text-muted)',
-              fontWeight: activeTab === tab ? 600 : 400,
-              cursor: 'pointer',
-              textTransform: 'capitalize',
-              marginLeft: tab === 'reports' ? 'auto' : 0,
+              display: 'flex', alignItems: 'center', gap: 6,
+              padding: '11px 14px',
+              background: 'none', border: 'none', cursor: 'pointer',
+              borderBottom: activeTab === tab.id ? '2px solid var(--brand-color)' : '2px solid transparent',
+              color: activeTab === tab.id ? 'var(--text-main)' : 'var(--text-muted)',
+              fontWeight: activeTab === tab.id ? 600 : 400,
+              fontSize: '0.875rem',
+              whiteSpace: 'nowrap',
+              transition: 'color 150ms',
+              marginLeft: tab.spacer ? 'auto' : 0,
             }}
           >
-            {tab === 'inventory' ? 'Expenses' : tab === 'reports' ? 'Reports' : tab === 'help' ? 'Help' : tab}
+            {tab.label}
           </button>
         ))}
+        {currentUser.role === 'superuser' && (
+          <button
+            onClick={() => { setActiveTab('database'); setSelectedTask(null) }}
+            style={{
+              padding: '11px 14px',
+              background: 'none', border: 'none', cursor: 'pointer',
+              borderBottom: activeTab === 'database' ? '2px solid var(--brand-color)' : '2px solid transparent',
+              color: activeTab === 'database' ? 'var(--text-main)' : 'var(--text-muted)',
+              fontWeight: activeTab === 'database' ? 600 : 400,
+              fontSize: '0.875rem', whiteSpace: 'nowrap', transition: 'color 150ms',
+            }}
+          >Database</button>
+        )}
       </nav>
 
-      {/* Workspace Area */}
-      <main style={{ flex: 1, padding: 24, maxWidth: 1400, margin: '0 auto', width: '100%' }}>
-        {/* TAB 1: EXECUTIVE DASHBOARD */}
+      {/* ── Workspace ────────────────────────────────── */}
+      <main style={{ flex: 1, padding: '28px 32px', maxWidth: 1440, margin: '0 auto', width: '100%' }}>
+        {/* DASHBOARD */}
         {activeTab === 'dashboard' && kpis && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
             <div className="grid-cols-4">
-              <div className="card">
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Active Open Jobs</div>
-                <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.openTasks}</div>
-              </div>
-              <div className="card">
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Overdue Tasks</div>
-                <div style={{ fontSize: '2rem', fontWeight: 700, color: '#ef4444', marginTop: 4 }}>{kpis.overdueTasks}</div>
-              </div>
-              <div className="card">
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Today Completions</div>
-                <div style={{ fontSize: '2rem', fontWeight: 700, color: '#10b981', marginTop: 4 }}>{kpis.todayCompletions}</div>
-              </div>
-              <div className="card">
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Month Revenue</div>
-                <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>${Number(kpis.monthlyRevenue).toFixed(2)}</div>
+              {[
+                { label: 'Open Jobs',          value: kpis.openTasks,                              color: 'var(--text-main)', icon: '📋' },
+                { label: 'Overdue Tasks',       value: kpis.overdueTasks,                           color: '#DC2626',          icon: '⚠️' },
+                { label: "Today's Completions", value: kpis.todayCompletions,                       color: '#059669',          icon: '✅' },
+                { label: 'Month Revenue',       value: `$${Number(kpis.monthlyRevenue).toFixed(2)}`,color: 'var(--text-main)', icon: '💰' },
+              ].map((kpi) => (
+                <div key={kpi.label} className="stat-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <div className="stat-card__label">{kpi.label}</div>
+                    <span style={{ fontSize: '1.2rem' }}>{kpi.icon}</span>
+                  </div>
+                  <div className="stat-card__value" style={{ color: kpi.color }}>{kpi.value}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="card">
+              <h3>Today’s Worker & Company Admin Assignments</h3>
+              <div className="table-container" style={{ marginTop: 12 }}>
+                <table>
+                  <thead>
+                    <tr><th>Worker / Admin</th><th>Customer / Company</th><th>Fee</th><th>Location</th><th>Time</th><th>Status</th></tr>
+                  </thead>
+                  <tbody>
+                    {todayAssignments.map((assignment) => (
+                      <tr key={assignment.id}>
+                        <td><strong>{assignment.assignee_name}</strong><div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'capitalize' }}>{assignment.assignee_role}</div></td>
+                        <td>{assignment.customer}</td>
+                        <td>{assignment.fee === null ? 'Not available' : `$${Number(assignment.fee).toFixed(2)}`}</td>
+                        <td>{assignment.location}</td>
+                        <td>{assignment.scheduled_start || assignment.scheduled_end ? `${assignment.scheduled_start || '—'} - ${assignment.scheduled_end || '—'}` : '—'}</td>
+                        <td><span className={`status-badge status-${assignment.status.toLowerCase().replace(/\s+/g, '-')}`}>{assignment.status}</span></td>
+                      </tr>
+                    ))}
+                    {todayAssignments.length === 0 && <tr><td colSpan="6">No worker or company admin jobs are scheduled for today.</td></tr>}
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -503,7 +649,7 @@ export default function App() {
                     <tr>
                       <th>Worker</th>
                       <th>Total Assigned</th>
-                      <th>Completed</th>
+                      <th>Finished</th>
                       <th>Est. Total Hours</th>
                     </tr>
                   </thead>
@@ -533,8 +679,15 @@ export default function App() {
         {activeTab === 'tasks' && !selectedTask && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2>Field Tasks & Work Orders</h2>
-              <button className="btn btn-primary" onClick={() => setShowNewTaskModal(true)}>+ New Task</button>
+              <h2>{taskPage === 'active' ? 'Field Tasks & Work Orders' : taskPage === 'cancelled' ? 'Cancelled Jobs' : 'Finished Jobs'}</h2>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {taskPage !== 'active' && <button className="btn" onClick={() => setTaskPage('active')}>← Back to Tasks</button>}
+                {taskPage === 'active' && <>
+                  <button className="btn" onClick={() => setTaskPage('cancelled')}>Cancelled Jobs</button>
+                  <button className="btn" onClick={() => setTaskPage('finished')}>Finished Jobs</button>
+                </>}
+                <button className="btn btn-primary" onClick={() => setShowNewTaskModal(true)}>+ New Task</button>
+              </div>
             </div>
             
             <div className="table-container">
@@ -543,19 +696,21 @@ export default function App() {
                   <tr>
                     <th>#</th>
                     <th>Date</th>
+                    <th>Time</th>
                     <th>Priority</th>
                     <th>Status</th>
                     <th>Customer & Location</th>
                     <th>Fee</th>
-                    <th>Checklist</th>
-                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {tasks.map((t) => (
+                  {tasks.filter((task) => taskPage === 'active'
+                    ? !['Finished', 'Cancelled'].includes(task.status)
+                    : task.status === (taskPage === 'cancelled' ? 'Cancelled' : 'Finished')).map((t, index) => (
                     <tr key={t.id}>
-                      <td>#{t.id}</td>
+                      <td>{index + 1}</td>
                       <td>{t.date}</td>
+                      <td>{t.scheduled_start || t.scheduled_end ? `${t.scheduled_start || '—'} - ${t.scheduled_end || '—'}` : '—'}</td>
                       <td>
                         <span className={`badge badge-${t.priority.toLowerCase()}`}>{t.priority}</span>
                       </td>
@@ -563,16 +718,17 @@ export default function App() {
                         <span className={`status-badge status-${t.status.toLowerCase().replace(/\s+/g, '-')}`}>{t.status}</span>
                       </td>
                       <td>
-                        <strong>{t.customer}</strong>
+                        <button type="button" className="btn btn-sm" onClick={() => openTaskDetail(t.id)} title={`Open job ${t.id}`}><strong>{t.customer}</strong></button>
                         <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t.location}</div>
                       </td>
                       <td>${Number(t.fee).toFixed(2)}</td>
-                      <td>{t.checklist_total > 0 ? `${t.checklist_done}/${t.checklist_total}` : '-'}</td>
-                      <td>
-                        <button className="btn btn-sm" onClick={() => openTaskDetail(t.id)}>Open Job</button>
-                      </td>
                     </tr>
                   ))}
+                  {tasks.filter((task) => taskPage === 'active'
+                    ? !['Finished', 'Cancelled'].includes(task.status)
+                    : task.status === (taskPage === 'cancelled' ? 'Cancelled' : 'Finished')).length === 0 && (
+                    <tr><td colSpan="7">No {taskPage === 'active' ? 'active' : taskPage} jobs found.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -618,18 +774,13 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'reports' && (
-          <ReportsView
-            kpis={kpis}
-            productivity={productivity}
-            canExport={['superuser', 'admin'].includes(currentUser.role)}
-          />
-        )}
+        {activeTab === 'report' && <ReportView currentUser={currentUser} />}
 
         {activeTab === 'help' && <HelpView />}
+        {activeTab === 'database' && currentUser.role === 'superuser' && <DatabaseInspector />}
       </main>
 
-      {/* Global Search Modal (Ctrl+K) */}
+      {/* Global Search Modal (Ctrl+F) */}
       {searchOpen && (
         <div className="modal-overlay" onClick={() => setSearchOpen(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
@@ -726,62 +877,100 @@ export default function App() {
 
 // --- SUBVIEWS & COMPONENTS ---
 
-function ReportsView({ kpis, productivity, canExport }) {
+function ReportView({ currentUser }) {
+  const [type, setType] = useState('bug')
+  const [subject, setSubject] = useState('')
+  const [description, setDescription] = useState('')
+  const [reports, setReports] = useState([])
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const refreshReports = useCallback(async () => {
+    const response = await fetch('/api/reports')
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Could not load reports.')
+    setReports(data.reports || [])
+  }, [])
+
+  useEffect(() => {
+    refreshReports().catch((requestError) => setError(requestError.message))
+  }, [refreshReports])
+
+  const submitReport = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch('/api/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, subject, description }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not submit your report.')
+      setSubject('')
+      setDescription('')
+      setNotice('Your report was submitted.')
+      await refreshReports()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <h2>Reports</h2>
-      {kpis ? (
-        <div className="grid-cols-4">
-          <div className="card">
-            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Active Open Jobs</div>
-            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.openTasks}</div>
-          </div>
-          <div className="card">
-            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Overdue Tasks</div>
-            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.overdueTasks}</div>
-          </div>
-          <div className="card">
-            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Today Completions</div>
-            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.todayCompletions}</div>
-          </div>
-          <div className="card">
-            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Month Revenue</div>
-            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>${Number(kpis.monthlyRevenue).toFixed(2)}</div>
-          </div>
+      <div>
+        <h2>Report or Recommend</h2>
+        <p style={{ color: 'var(--text-muted)' }}>Report a bug or share an idea for improving TaskIT. Please avoid including passwords or other sensitive information.</p>
+      </div>
+      <form className="card" onSubmit={submitReport} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <h3>Send feedback</h3>
+        {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
+        {notice && <p role="status" style={{ color: '#10b981', margin: 0 }}>{notice}</p>}
+        <div>
+          <label htmlFor="report-type">Type</label>
+          <select id="report-type" value={type} onChange={(event) => setType(event.target.value)}>
+            <option value="bug">Report a bug or problem</option>
+            <option value="suggestion">Recommend a change</option>
+          </select>
         </div>
-      ) : (
-        <p style={{ color: 'var(--text-muted)' }}>Loading report data...</p>
-      )}
+        <div>
+          <label htmlFor="report-subject">Subject</label>
+          <input id="report-subject" maxLength="120" required value={subject} onChange={(event) => setSubject(event.target.value)} />
+        </div>
+        <div>
+          <label htmlFor="report-description">Details</label>
+          <textarea id="report-description" rows="5" maxLength="3000" required value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened, what did you expect, and how can we reproduce it?" />
+        </div>
+        <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Sending…' : 'Submit report'}</button>
+      </form>
 
       <div className="card">
-        <h3>Worker Productivity</h3>
+        <h3>{currentUser.role === 'superuser' ? 'Feedback from all companies' : currentUser.role === 'admin' ? 'Company feedback' : 'Your reports'}</h3>
         <div className="table-container" style={{ marginTop: 12 }}>
           <table>
-            <thead>
-              <tr><th>Worker</th><th>Total Assigned</th><th>Completed</th><th>Estimated Hours</th></tr>
-            </thead>
+            <thead><tr><th>Date</th><th>From</th>{currentUser.role === 'superuser' && <th>Company</th>}<th>Type</th><th>Subject</th><th>Details</th><th>Status</th></tr></thead>
             <tbody>
-              {productivity.map((worker) => (
-                <tr key={worker.id}>
-                  <td><strong>{worker.name}</strong></td>
-                  <td>{worker.total_tasks}</td>
-                  <td>{worker.completed_tasks}</td>
-                  <td>{(worker.estimated_minutes / 60).toFixed(1)} hrs</td>
+              {reports.map((report) => (
+                <tr key={report.id}>
+                  <td>{report.created_at}</td>
+                  <td>{report.submitter_name}</td>
+                  {currentUser.role === 'superuser' && <td>{report.company_name}</td>}
+                  <td>{report.type === 'bug' ? 'Bug' : 'Suggestion'}</td>
+                  <td>{report.subject}</td>
+                  <td style={{ whiteSpace: 'pre-wrap' }}>{report.description}</td>
+                  <td>{report.status}</td>
                 </tr>
               ))}
-              {productivity.length === 0 && <tr><td colSpan="4">No productivity data available.</td></tr>}
+              {reports.length === 0 && <tr><td colSpan={currentUser.role === 'superuser' ? 7 : 6}>No reports have been submitted yet.</td></tr>}
             </tbody>
           </table>
         </div>
       </div>
-
-      {canExport && (
-        <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-          <a href="/api/export/tasks" className="btn btn-sm" download>Export Tasks (CSV)</a>
-          <a href="/api/export/customers" className="btn btn-sm" download>Export Customers (CSV)</a>
-          <a href="/api/export/time_logs" className="btn btn-sm" download>Export Time Logs (CSV)</a>
-        </div>
-      )}
     </div>
   )
 }
@@ -789,24 +978,55 @@ function ReportsView({ kpis, productivity, canExport }) {
 function HelpView() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <h2>Help</h2>
-      <div className="grid-cols-4">
-        <div className="card">
-          <h3>Manage jobs</h3>
-          <p>Create and track work orders from <strong>Tasks</strong>. Open a job to update its status, checklist, time, and work details.</p>
-        </div>
-        <div className="card">
-          <h3>Track equipment expenses</h3>
-          <p>Use <strong>Expenses</strong> to add equipment purchases and see quantities and cost totals.</p>
-        </div>
-        <div className="card">
-          <h3>Manage your team</h3>
-          <p>Use <strong>Team</strong> to manage team members and review account requests, based on your permissions.</p>
-        </div>
-        <div className="card">
-          <h3>Search quickly</h3>
-          <p>Press <strong>Ctrl+K</strong> or <strong>⌘K</strong> to search tasks, customers, addresses, and workers.</p>
-        </div>
+      <div>
+        <h2>Help & Workflows</h2>
+        <p style={{ color: 'var(--text-muted)' }}>A guide to the main TaskIT processes. Menu items and controls depend on your account role.</p>
+      </div>
+      <div className="card">
+        <h3>1. Sign in and access your company</h3>
+        <ol>
+          <li>Sign in using the email and password issued for your account.</li>
+          <li>A worker creates an account using the registration serial for their company. A company admin reviews and approves the request before the worker can sign in.</li>
+          <li>A new company admin may need to replace a temporary password before continuing. Superusers must confirm their password again before opening protected controls.</li>
+        </ol>
+      </div>
+      <div className="card">
+        <h3>2. Review the Dashboard</h3>
+        <p>The Dashboard summarizes open and overdue work, finished jobs, revenue where permitted, and today’s assigned work. Today’s assignment list shows the worker or company admin, customer/company, task fee, location, time, and status. A worker only sees their own assignments and billing values may be hidden by their account permissions.</p>
+      </div>
+      <div className="card">
+        <h3>3. Create and complete a task</h3>
+        <ol>
+          <li>Open <strong>Tasks</strong> and choose <strong>New Task</strong>. Add the work date, customer, location, fee, and optional assignee, time, priority, and notes.</li>
+          <li>Open a job from its customer name to see its work order, update details, track time, add work notes or photos, manage parts, and collect a customer signature.</li>
+          <li>Use one of the three task statuses: <strong>In Action</strong> for active work, <strong>Cancelled</strong> for a stopped job, or <strong>Finished</strong> when the work is done.</li>
+          <li>Cancelled and Finished jobs leave the active Tasks page. Use the dedicated <strong>Cancelled Jobs</strong> and <strong>Finished Jobs</strong> buttons to open their separate pages.</li>
+          <li>Task rows are numbered from 1 within each page. The Time column follows Date; an empty time means no scheduled start/end was entered.</li>
+        </ol>
+      </div>
+      <div className="card">
+        <h3>4. Work with customers, expenses, and your team</h3>
+        <ul>
+          <li><strong>Expenses</strong> records equipment and supplies, including quantities and cost information.</li>
+          <li><strong>Team</strong> shows company accounts and, for authorized admins, worker approvals and password reset requests.</li>
+          <li><strong>Settings</strong> contains account security and the controls allowed for your role.</li>
+        </ul>
+      </div>
+      <div className="card">
+        <h3>5. Report a problem or recommend a change</h3>
+        <p>Open <strong>Report</strong>, choose Bug or Suggestion, enter a short subject and useful details, then submit. Include the steps that led to a bug and what you expected to happen. Do not include passwords, entrance codes, or private customer credentials. Company admins and superusers can review submissions from their company; workers can see their own submissions.</p>
+      </div>
+      <div className="card">
+        <h3>6. Superuser database and usage tools</h3>
+        <p>Only the superuser sees <strong>Database</strong> in the right side of the navigation. After recent password confirmation, the page provides SQLite table browsing, a SQL console, a safe database backup, and aggregate usage counts such as page views, logins, company accounts, and online sessions. An account is counted online when it has made an authenticated request within the last 10 minutes.</p>
+      </div>
+      <div className="card">
+        <h3>Search shortcut</h3>
+        <p>Press <strong>Ctrl+F</strong> (or <strong>⌘F</strong> on Mac) to open TaskIT’s search for tasks, customers, addresses, and workers.</p>
+      </div>
+      <div className="card">
+        <h3>User story: from a new work order to a finished job</h3>
+        <p>A company admin signs in and checks today’s assignments on the Dashboard. They open Tasks, create a job for a customer, enter the service location and task fee, set a date and time, and assign an available worker. The worker signs in, opens the job from Tasks, checks the customer and location, and starts the time tracker when work begins. During the visit, the worker records progress, adds any relevant photos or parts, and keeps the job marked In Action. After the work is complete, the worker records the final details, clocks out, and changes the status to Finished. The job moves to Finished Jobs so the active task list stays focused on ongoing work. If the assignment cannot proceed, the user marks it Cancelled and it moves to Cancelled Jobs instead. The admin can then review the finished job and fee, while either user can send a Report if the workflow needs correction or improvement.</p>
       </div>
     </div>
   )
@@ -831,12 +1051,6 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
     const d = await res.json()
     if (!res.ok) alert(d.error || 'Failed to update')
     else onRefresh()
-  }
-
-  const cancelJob = () => {
-    if (window.confirm(`Cancel job #${task.id} for ${task.customer}?`)) {
-      updateStatus('Cancelled')
-    }
   }
 
   // SOP Checklist
@@ -950,7 +1164,7 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
           </div>
         </div>
 
-        {/* Granular Status Transition Controls */}
+        {/* Status controls */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxWidth: 450 }}>
           {STATUSES.map((st) => (
             <button
@@ -961,9 +1175,6 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
               {st}
             </button>
           ))}
-          {!['Completed', 'Cancelled'].includes(task.status) && (
-            <button className="btn btn-sm" onClick={cancelJob}>Cancel Job</button>
-          )}
         </div>
       </div>
 
@@ -1425,6 +1636,669 @@ function TeamView({ users, currentUser, workerRequests, passwordRequests, onRefr
   )
 }
 
+function DatabaseInspector() {
+  const [tables, setTables] = useState([])
+  const [metrics, setMetrics] = useState(null)
+  const [selectedTable, setSelectedTable] = useState('')
+  const [tableData, setTableData] = useState(null)
+  const [view, setView] = useState('data')
+  const [page, setPage] = useState(0)
+  const [search, setSearch] = useState('')
+  const [sortBy, setSortBy] = useState('')
+  const [sortDir, setSortDir] = useState('asc')
+  const [tableRefresh, setTableRefresh] = useState(0)
+  const [rowRefresh, setRowRefresh] = useState(0)
+  const [loadingTables, setLoadingTables] = useState(true)
+  const [loadingRows, setLoadingRows] = useState(false)
+  const [error, setError] = useState('')
+  const [editor, setEditor] = useState(null)
+  const [editorError, setEditorError] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [savingRow, setSavingRow] = useState(false)
+  const [sql, setSql] = useState('SELECT name, type FROM sqlite_master WHERE type = "table" ORDER BY name;')
+  const [sqlResult, setSqlResult] = useState(null)
+  const [sqlError, setSqlError] = useState('')
+  const [sqlBusy, setSqlBusy] = useState(false)
+  const [confirmWrite, setConfirmWrite] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [needsReauth, setNeedsReauth] = useState(false)
+  const [reauthPassword, setReauthPassword] = useState('')
+  const [reauthBusy, setReauthBusy] = useState(false)
+  const [reauthError, setReauthError] = useState('')
+  const pageSize = 25
+
+  const requestJson = useCallback(async (url, options) => {
+    const response = await fetch(url, options)
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      const requestError = new Error(data.error || `Request failed (${response.status}).`)
+      requestError.code = data.code
+      throw requestError
+    }
+    return data
+  }, [])
+
+  const showError = (requestError) => {
+    if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') {
+      setNeedsReauth(true)
+      setReauthError('')
+    } else {
+      setError(requestError.message)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    setLoadingTables(true)
+    requestJson('/api/admin/db/tables')
+      .then((data) => {
+        if (!active) return
+        setTables(data.tables)
+        setSelectedTable((current) => current || data.tables[0]?.name || '')
+      })
+      .catch((requestError) => {
+        if (active) showError(requestError)
+      })
+      .finally(() => {
+        if (active) setLoadingTables(false)
+      })
+    return () => { active = false }
+  }, [requestJson, tableRefresh])
+
+  useEffect(() => {
+    let active = true
+    requestJson('/api/admin/db/metrics')
+      .then((data) => {
+        if (active) setMetrics(data.metrics)
+      })
+      .catch((requestError) => {
+        if (active) showError(requestError)
+      })
+    return () => { active = false }
+  }, [requestJson, tableRefresh])
+
+  useEffect(() => {
+    if (!selectedTable || needsReauth) return undefined
+    let active = true
+    const params = new URLSearchParams({
+      limit: String(pageSize),
+      offset: String(page * pageSize),
+      search,
+      sortDir,
+    })
+    if (sortBy) params.set('sortBy', sortBy)
+    setLoadingRows(true)
+    setError('')
+    requestJson(`/api/admin/db/tables/${encodeURIComponent(selectedTable)}?${params}`)
+      .then((data) => {
+        if (!active) return
+        setTableData(data)
+        if (data.total > 0 && page * pageSize >= data.total) {
+          setPage(Math.max(0, Math.ceil(data.total / pageSize) - 1))
+        }
+      })
+      .catch((requestError) => {
+        if (active) showError(requestError)
+      })
+      .finally(() => {
+        if (active) setLoadingRows(false)
+      })
+    return () => { active = false }
+  }, [selectedTable, page, search, sortBy, sortDir, rowRefresh, needsReauth, requestJson])
+
+  const refreshInspector = () => {
+    setRowRefresh((value) => value + 1)
+    setTableRefresh((value) => value + 1)
+  }
+
+  const saveRow = async (row) => {
+    setSavingRow(true)
+    setEditorError('')
+    try {
+      const add = editor.mode === 'add'
+      const url = add
+        ? `/api/admin/db/tables/${encodeURIComponent(selectedTable)}/rows`
+        : `/api/admin/db/tables/${encodeURIComponent(selectedTable)}/rows/${encodeURIComponent(String(editor.row[tableData.primaryKey[0]]))}`
+      await requestJson(url, {
+        method: add ? 'POST' : 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ row }),
+      })
+      setEditor(null)
+      setEditorError('')
+      refreshInspector()
+    } catch (requestError) {
+      if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') showError(requestError)
+      else setEditorError(requestError.message)
+    } finally {
+      setSavingRow(false)
+    }
+  }
+
+  const deleteRow = async () => {
+    setSavingRow(true)
+    setDeleteError('')
+    try {
+      await requestJson(
+        `/api/admin/db/tables/${encodeURIComponent(selectedTable)}/rows/${encodeURIComponent(String(deleteTarget.id))}`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirmDelete: true }),
+        },
+      )
+      setDeleteTarget(null)
+      setDeleteError('')
+      refreshInspector()
+    } catch (requestError) {
+      if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') showError(requestError)
+      else setDeleteError(requestError.message)
+    } finally {
+      setSavingRow(false)
+    }
+  }
+
+  const runSql = async (event) => {
+    event.preventDefault()
+    setSqlError('')
+    setSqlResult(null)
+    setSqlBusy(true)
+    try {
+      const result = await requestJson('/api/admin/db/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sql, confirmWrite }),
+      })
+      setSqlResult(result)
+      setConfirmWrite(false)
+      if (result.type !== 'SELECT') refreshInspector()
+    } catch (requestError) {
+      if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') showError(requestError)
+      else setSqlError(requestError.message)
+    } finally {
+      setSqlBusy(false)
+    }
+  }
+
+  const downloadBackup = async () => {
+    setBackupBusy(true)
+    setError('')
+    try {
+      const response = await fetch('/api/admin/db/backup')
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        const requestError = new Error(data.error || `Backup failed (${response.status}).`)
+        requestError.code = data.code
+        throw requestError
+      }
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'taskit-backup.sqlite'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (requestError) {
+      showError(requestError)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const reauthenticate = async (event) => {
+    event.preventDefault()
+    setReauthBusy(true)
+    setReauthError('')
+    try {
+      await requestJson('/api/auth/reauth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: reauthPassword }),
+      })
+      setReauthPassword('')
+      setNeedsReauth(false)
+      setTableRefresh((value) => value + 1)
+    } catch (requestError) {
+      setReauthError(requestError.message)
+    } finally {
+      setReauthBusy(false)
+    }
+  }
+
+  const protectedTable = ['sessions', 'audit_log'].includes(selectedTable)
+  const canEditRows = !protectedTable && tableData?.primaryKey.length === 1
+  const pageCount = tableData ? Math.max(1, Math.ceil(tableData.total / pageSize)) : 1
+
+  return (
+    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div>
+        <h3 style={{ margin: '0 0 6px' }}>Database Inspector</h3>
+        <p style={{ color: 'var(--text-muted)', margin: 0 }}>Superuser-only tools for the application SQLite database. Sensitive fields are masked in the data grid.</p>
+      </div>
+
+      {metrics && (
+        <div className="grid-cols-4">
+          {[
+            ['Website views', metrics.websiteViews],
+            ['Logins', metrics.logins],
+            ['Worker accounts', metrics.workerAccounts],
+            ['Admin accounts', metrics.adminAccounts],
+            ['Superuser accounts', metrics.superuserAccounts],
+            ['Online accounts (10 min)', metrics.onlineAccounts],
+            ['Active accounts', metrics.activeAccounts],
+            ['Companies', metrics.companies],
+            ['Total accounts', metrics.totalAccounts],
+            ['Tasks', metrics.tasks],
+          ].map(([label, value]) => (
+            <div className="card" key={label}>
+              <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>{label}</div>
+              <div style={{ fontSize: '1.8rem', fontWeight: 700, marginTop: 4 }}>{Number(value || 0).toLocaleString()}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {needsReauth ? (
+        <form className="card" onSubmit={reauthenticate} style={{ maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <h4 style={{ margin: 0 }}>Confirm superuser access</h4>
+          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Database access requires a fresh password confirmation every 15 minutes.</p>
+          {reauthError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{reauthError}</p>}
+          <input type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
+          <button type="submit" className="btn btn-primary" disabled={reauthBusy}>{reauthBusy ? 'Confirming…' : 'Confirm password'}</button>
+        </form>
+      ) : (
+        <div className="db-inspector-layout" style={{ alignItems: 'start' }}>
+          <aside className="card" style={{ padding: 12 }}>
+            <button type="button" className="btn btn-sm" onClick={downloadBackup} disabled={backupBusy} style={{ width: '100%', justifyContent: 'center', marginBottom: 12 }}>
+              {backupBusy ? 'Preparing backup…' : 'Download .sqlite Backup'}
+            </button>
+            <h4 style={{ margin: '8px 4px' }}>Tables {loadingTables ? '…' : `(${tables.length})`}</h4>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 520, overflowY: 'auto' }}>
+              {tables.map((table) => (
+                <button
+                  type="button"
+                  key={table.name}
+                  onClick={() => { setSelectedTable(table.name); setTableData(null); setPage(0); setSortBy(''); setSearch('') }}
+                  className={`btn btn-sm ${selectedTable === table.name ? 'btn-primary' : ''}`}
+                  style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left' }}
+                >
+                  <span>{table.name}</span><span>{table.rowCount}</span>
+                </button>
+              ))}
+              {loadingTables && <small style={{ color: 'var(--text-muted)' }}>Loading tables…</small>}
+            </div>
+          </aside>
+
+          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--border-color)' }}>
+              {['data', 'sql'].map((tab) => (
+                <button
+                  type="button"
+                  key={tab}
+                  onClick={() => setView(tab)}
+                  style={{
+                    padding: '9px 10px',
+                    color: view === tab ? 'var(--text-main)' : 'var(--text-muted)',
+                    background: 'transparent',
+                    border: 0,
+                    borderBottom: view === tab ? '2px solid var(--brand-color)' : '2px solid transparent',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tab === 'data' ? 'Data Grid' : 'SQL Console'}
+                </button>
+              ))}
+            </div>
+
+            {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
+
+            {view === 'data' ? (
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <h4 style={{ margin: '0 0 4px' }}>{selectedTable || 'Select a table'}</h4>
+                    {tableData && <small style={{ color: 'var(--text-muted)' }}>{tableData.total} rows · {tableData.columns.length} columns</small>}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input aria-label="Search table rows" placeholder="Search rows…" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }} />
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => { setEditorError(''); setEditor({ mode: 'add', row: {} }) }} disabled={!selectedTable || protectedTable}>Add Row</button>
+                  </div>
+                </div>
+
+                {tableData && (
+                  <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+                    Schema: {tableData.columns.map((column) => `${column.name} ${column.type || 'ANY'}${column.pk ? ' · PK' : ''}${column.notnull ? ' · required' : ''}`).join(' | ')}
+                  </div>
+                )}
+
+                <div className="table-container">
+                  <table>
+                    <thead>
+                      <tr>
+                        {tableData?.columns.map((column) => (
+                          <th key={column.name}>
+                            <button
+                              type="button"
+                              disabled={/password_hash|serial_hash|token_hash|reset_token_hash|totp_secret|secret/i.test(column.name)}
+                              onClick={() => {
+                                setSortDir((direction) => sortBy === column.name && direction === 'asc' ? 'desc' : 'asc')
+                                setSortBy(column.name)
+                              }}
+                              style={{ padding: 0, border: 0, background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer' }}
+                            >
+                              {column.name}{sortBy === column.name ? ` ${sortDir === 'asc' ? '↑' : '↓'}` : ''}
+                            </button>
+                          </th>
+                        ))}
+                        {canEditRows && <th>Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {tableData?.rows.map((row, rowIndex) => {
+                        const primaryKey = tableData.primaryKey[0]
+                        return (
+                          <tr key={String(row[primaryKey] ?? rowIndex)}>
+                            {tableData.columns.map((column) => (
+                              <td key={column.name} style={{ maxWidth: 260, overflowWrap: 'anywhere' }}>
+                                {row[column.name] === null ? <span style={{ color: 'var(--text-muted)' }}>NULL</span> : String(row[column.name] ?? '')}
+                              </td>
+                            ))}
+                            {canEditRows && (
+                              <td>
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                  <button type="button" className="btn btn-sm" onClick={() => { setEditorError(''); setEditor({ mode: 'edit', row }) }}>Edit</button>
+                                  <button type="button" className="btn btn-sm" onClick={() => { setDeleteError(''); setDeleteTarget({ id: row[primaryKey], label: String(row[primaryKey]) }) }}>Delete</button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        )
+                      })}
+                      {!loadingRows && tableData?.rows.length === 0 && (
+                        <tr><td colSpan={(tableData?.columns.length || 1) + (canEditRows ? 1 : 0)}>No rows found.</td></tr>
+                      )}
+                      {loadingRows && <tr><td colSpan={(tableData?.columns.length || 1) + (canEditRows ? 1 : 0)}>Loading rows…</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+
+                {tableData && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <small style={{ color: 'var(--text-muted)' }}>
+                      {tableData.total === 0 ? 0 : page * pageSize + 1}–{Math.min((page + 1) * pageSize, tableData.total)} of {tableData.total}
+                    </small>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button type="button" className="btn btn-sm" disabled={page === 0 || loadingRows} onClick={() => setPage((value) => Math.max(0, value - 1))}>Previous</button>
+                      <span style={{ alignSelf: 'center' }}>{page + 1} / {pageCount}</span>
+                      <button type="button" className="btn btn-sm" disabled={page + 1 >= pageCount || loadingRows} onClick={() => setPage((value) => value + 1)}>Next</button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <form onSubmit={runSql} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <p style={{ margin: 0, color: 'var(--text-muted)' }}>SELECT results can include sensitive values when explicitly requested. SQL statements and outcomes are audited. Writes require confirmation; only SELECT, INSERT, UPDATE, DELETE, and ALTER are supported.</p>
+                <textarea aria-label="SQL query" rows="8" value={sql} onChange={(event) => setSql(event.target.value)} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', fontFamily: 'monospace' }} />
+                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input type="checkbox" checked={confirmWrite} onChange={(event) => setConfirmWrite(event.target.checked)} />
+                  Confirm write statements (INSERT, UPDATE, DELETE, ALTER)
+                </label>
+                <div><button type="submit" className="btn btn-primary" disabled={sqlBusy}>{sqlBusy ? 'Running…' : 'Run SQL'}</button></div>
+                {sqlError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{sqlError}</p>}
+                {sqlResult && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <small style={{ color: 'var(--text-muted)' }}>
+                      {sqlResult.type === 'SELECT' ? `${sqlResult.rowCount} rows returned` : `${sqlResult.changes} row(s) affected`} · {sqlResult.durationMs} ms
+                      {sqlResult.truncated ? ' · showing first 500 rows' : ''}
+                    </small>
+                    {sqlResult.type === 'SELECT' && sqlResult.columns.length > 0 && (
+                      <div className="table-container">
+                        <table>
+                          <thead><tr>{sqlResult.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+                          <tbody>
+                            {sqlResult.rows.map((row, index) => (
+                              <tr key={index}>{sqlResult.columns.map((column) => <td key={column} style={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{row[column] === null ? 'NULL' : String(row[column] ?? '')}</td>)}</tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {editor && tableData && (
+        <DatabaseRowModal
+          mode={editor.mode}
+          row={editor.row}
+          columns={tableData.columns}
+          error={editorError}
+          onClose={() => { setEditor(null); setEditorError('') }}
+          onSave={saveRow}
+          saving={savingRow}
+        />
+      )}
+
+      {deleteTarget && (
+        <div className="modal-overlay" onClick={() => { setDeleteTarget(null); setDeleteError('') }}>
+          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="db-delete-title" onClick={(event) => event.stopPropagation()}>
+            <h3 id="db-delete-title">Delete database row?</h3>
+            <p>This permanently deletes row {deleteTarget.label} from <strong>{selectedTable}</strong>. Related records may also be removed by SQLite foreign-key rules.</p>
+            {deleteError && <p role="alert" style={{ color: '#ef4444' }}>{deleteError}</p>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn" onClick={() => { setDeleteTarget(null); setDeleteError('') }} disabled={savingRow}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={deleteRow} disabled={savingRow}>{savingRow ? 'Deleting…' : 'Delete Row'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }) {
+  const editableColumns = columns.filter((column) => (
+    !(mode === 'edit' && column.pk)
+    && !/password_hash|serial_hash|token_hash|reset_token_hash|totp_secret|secret/i.test(column.name)
+    && !String(column.type || '').toUpperCase().includes('BLOB')
+  ))
+  const [values, setValues] = useState(() => Object.fromEntries(
+    editableColumns.map((column) => [column.name, row[column.name] == null ? '' : String(row[column.name])]),
+  ))
+
+  const submit = (event) => {
+    event.preventDefault()
+    const result = {}
+    for (const column of editableColumns) {
+      const value = values[column.name] ?? ''
+      if (mode === 'add' && value === '') continue
+      if (value === '' && !column.notnull) {
+        result[column.name] = null
+      } else if (/(INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL)/i.test(column.type || '')) {
+        const numeric = Number(value)
+        if (!Number.isFinite(numeric)) {
+          event.currentTarget.elements.namedItem(column.name)?.focus()
+          return
+        }
+        result[column.name] = numeric
+      } else {
+        result[column.name] = value
+      }
+    }
+    onSave(result)
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="db-row-title" onClick={(event) => event.stopPropagation()}>
+        <h3 id="db-row-title">{mode === 'add' ? 'Add database row' : 'Edit database row'}</h3>
+        {error && <p role="alert" style={{ color: '#ef4444' }}>{error}</p>}
+        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16 }}>
+          {editableColumns.map((column) => (
+            <label key={column.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span>{column.name}{column.notnull && !column.dflt_value && mode === 'add' ? ' *' : ''} <small style={{ color: 'var(--text-muted)' }}>{column.type || 'ANY'}</small></span>
+              <input
+                name={column.name}
+                type={/(INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL)/i.test(column.type || '') ? 'number' : 'text'}
+                step={/(REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL)/i.test(column.type || '') ? 'any' : undefined}
+                required={Boolean(mode === 'add' && column.notnull && !column.dflt_value)}
+                value={values[column.name]}
+                onChange={(event) => setValues((current) => ({ ...current, [column.name]: event.target.value }))}
+                style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}
+              />
+            </label>
+          ))}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+            <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving…' : mode === 'add' ? 'Add Row' : 'Save Changes'}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+function CompanyManagement() {
+  const [companies, setCompanies] = useState([])
+  const [form, setForm] = useState({ companyName: '', adminName: '', adminEmail: '' })
+  const [credentials, setCredentials] = useState(null)
+  const [rotatedSerial, setRotatedSerial] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const loadCompanies = useCallback(async () => {
+    try {
+      const response = await fetch('/api/admin/companies')
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not load companies.')
+      setCompanies(data.companies)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/admin/companies')
+      .then(async (response) => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || 'Could not load companies.')
+        return data.companies
+      })
+      .then((data) => {
+        if (active) setCompanies(data)
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [])
+
+  const createCompany = async (event) => {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    setCredentials(null)
+    try {
+      const response = await fetch('/api/admin/companies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not create company.')
+      setCredentials(data)
+      setForm({ companyName: '', adminName: '', adminEmail: '' })
+      await loadCompanies()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const rotateSerial = async (company) => {
+    if (!window.confirm(`Rotate the worker registration serial for ${company.name}? The previous serial will stop working.`)) return
+    setBusy(true)
+    setError('')
+    setRotatedSerial(null)
+    try {
+      const response = await fetch(`/api/admin/companies/${encodeURIComponent(String(company.id))}/serial`, { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not rotate the company serial.')
+      setRotatedSerial({ id: company.id, name: company.name, serial: data.serial })
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div>
+        <h3 style={{ margin: '0 0 6px' }}>Client companies</h3>
+        <p style={{ color: 'var(--text-muted)', margin: 0 }}>
+          Each company has a separate workspace, a first company admin, and its own worker registration serial.
+          Share temporary passwords and serials privately; workers still need company-admin approval.
+        </p>
+      </div>
+      {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
+
+      <form onSubmit={createCompany} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, alignItems: 'end' }}>
+        <label>Company name<input required minLength="2" maxLength="100" value={form.companyName} onChange={(event) => setForm((value) => ({ ...value, companyName: event.target.value }))} /></label>
+        <label>First admin name<input required minLength="2" maxLength="100" value={form.adminName} onChange={(event) => setForm((value) => ({ ...value, adminName: event.target.value }))} /></label>
+        <label>First admin email<input type="email" required value={form.adminEmail} onChange={(event) => setForm((value) => ({ ...value, adminEmail: event.target.value }))} /></label>
+        <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Creating…' : 'Create company'}</button>
+      </form>
+
+      {credentials && (
+        <div className="card" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <strong>{credentials.company.name} is ready</strong>
+          <span>Admin: {credentials.admin.name} ({credentials.admin.email})</span>
+          <label>Temporary admin password<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.temporaryPassword}</code></label>
+          <label>Worker registration serial<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.serial}</code></label>
+          <small style={{ color: 'var(--text-muted)' }}>These secrets are shown only now. The admin must change the temporary password at first sign-in.</small>
+        </div>
+      )}
+
+      {rotatedSerial && (
+        <div className="card" role="status">
+          <strong>{rotatedSerial.name} — new worker registration serial</strong>
+          <code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, marginTop: 8, background: 'var(--bg-elevated)' }}>{rotatedSerial.serial}</code>
+          <small style={{ color: 'var(--text-muted)' }}>Shown only now. The previous serial is invalid.</small>
+        </div>
+      )}
+
+      <div className="table-container">
+        <table>
+          <thead><tr><th>Company</th><th>Accounts</th><th>Admins</th><th>Worker serial</th></tr></thead>
+          <tbody>
+            {companies.map((company) => (
+              <tr key={company.id}>
+                <td>{company.name}</td>
+                <td>{company.user_count}</td>
+                <td>{company.admin_count}</td>
+                <td><button type="button" className="btn btn-sm" disabled={busy || !company.active} onClick={() => rotateSerial(company)}>Rotate serial</button></td>
+              </tr>
+            ))}
+            {!loading && companies.length === 0 && <tr><td colSpan="4">No companies found.</td></tr>}
+            {loading && <tr><td colSpan="4">Loading companies…</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySerial, onCompanySerialChange }) {
   const [companyName, setCompanyName] = useState(settings.company_name || '')
   const [brandColor, setBrandColor] = useState(settings.brand_color || '#dc2626')
@@ -1520,6 +2394,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
           {companySerial && <small style={{ color: 'var(--text-muted)' }}>This value is shown only once in this session. Generate a new serial if it is lost.</small>}
         </div>
       )}
+      {currentUser.role === 'superuser' && <CompanyManagement />}
       {currentUser.role === 'superuser' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <h3>Company Branding & Outgoing Webhooks</h3>
@@ -1537,7 +2412,6 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
             <button className="btn btn-primary" onClick={saveSettings}>Save Settings</button>
-            <a href="/api/backup" className="btn" download>💾 Download Safe SQLite WAL Backup</a>
           </div>
         </div>
       )}
@@ -1580,6 +2454,8 @@ function NewTaskModal({ users, customers, onClose, onCreated }) {
   const [customer, setCustomer] = useState('')
   const [location, setLocation] = useState('')
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
+  const [scheduledStart, setScheduledStart] = useState('')
+  const [scheduledEnd, setScheduledEnd] = useState('')
   const [fee, setFee] = useState(150)
   const [priority, setPriority] = useState('Normal')
   const [assignedTo, setAssignedTo] = useState('')
@@ -1596,6 +2472,8 @@ function NewTaskModal({ users, customers, onClose, onCreated }) {
           customer,
           location,
           date,
+          scheduled_start: scheduledStart,
+          scheduled_end: scheduledEnd,
           fee,
           priority,
           assigned_to: assignedTo ? Number(assignedTo) : null,
@@ -1617,6 +2495,10 @@ function NewTaskModal({ users, customers, onClose, onCreated }) {
           <input type="text" required placeholder="Customer Name" value={customer} onChange={(e) => setCustomer(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <input type="text" required placeholder="Job Location / Address" value={location} onChange={(e) => setLocation(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <label style={{ flex: 1 }}>Start time<input type="time" value={scheduledStart} onChange={(e) => setScheduledStart(e.target.value)} /></label>
+            <label style={{ flex: 1 }}>End time<input type="time" value={scheduledEnd} onChange={(e) => setScheduledEnd(e.target.value)} /></label>
+          </div>
           <input type="number" required placeholder="Service Fee ($)" value={fee} onChange={(e) => setFee(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <select value={priority} onChange={(e) => setPriority(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
             {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}

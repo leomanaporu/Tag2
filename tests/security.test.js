@@ -36,7 +36,9 @@ test('Security & Validation Test Suite', async (t) => {
   await t.test('Database Parameterized Queries & Security Constraints', () => {
     // Attempt SQL injection via string concatenation avoidance
     const injectionName = "Robert'); DROP TABLE users;--"
-    const info = db.prepare('INSERT INTO customers (name) VALUES (?)').run(injectionName)
+    const info = db.prepare(
+      'INSERT INTO customers (company_id, name) VALUES ((SELECT id FROM companies ORDER BY id LIMIT 1), ?)',
+    ).run(injectionName)
     assert.ok(info.lastInsertRowid > 0)
 
     const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid)

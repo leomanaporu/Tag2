@@ -6,7 +6,7 @@ import path from 'node:path'
 import express from 'express'
 import helmet from 'helmet'
 import rateLimit from 'express-rate-limit'
-import { db, initDb, getSettingsMap, projectRoot, databasePath } from './db.js'
+import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databasePath } from './db.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
@@ -20,18 +20,17 @@ const cookieName = 'taskit.sid'
 initDb()
 
 const TASK_STATUSES = [
-  'Draft',
-  'Unassigned',
-  'Scheduled',
-  'En Route',
-  'In Progress',
-  'On Hold',
-  'Pending Review',
-  'Completed',
+  'In Action',
   'Cancelled',
+  'Finished',
 ]
 const TASK_PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
 const PAYMENT_STATES = ['Unpaid', 'Partially Paid', 'Paid', 'Overdue']
+const ONLINE_ACCOUNT_WINDOW_MS = 10 * 60 * 1000
+const TRACKED_PAGE_NAMES = new Set([
+  'Dashboard', 'Tasks', 'Cancelled Jobs', 'Finished Jobs', 'Task Details',
+  'Expenses', 'Team', 'Settings', 'Report', 'Help', 'Database',
+])
 
 const hashPassword = async (password) => {
   const salt = crypto.randomBytes(16).toString('hex')
@@ -47,11 +46,20 @@ const verifyPassword = async (password, storedHash) => {
   return expectedBuffer.length === actual.length && crypto.timingSafeEqual(actual, expectedBuffer)
 }
 
-const createUser = async ({ name, email, password, role, createdBy = null }) => {
+const createUser = async ({
+  name,
+  email,
+  password,
+  role,
+  createdBy = null,
+  companyId = getDefaultCompanyId(),
+  mustChangePassword = false,
+}) => {
   const passwordHash = await hashPassword(password)
   return db.prepare(
-    'INSERT INTO users (name, email, password_hash, role, created_by) VALUES (?, ?, ?, ?, ?)',
-  ).run(name.trim(), email.trim().toLowerCase(), passwordHash, role, createdBy)
+    `INSERT INTO users (company_id, name, email, password_hash, role, created_by, must_change_password)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(companyId, name.trim(), email.trim().toLowerCase(), passwordHash, role, createdBy, mustChangePassword ? 1 : 0)
 }
 
 const createTemporaryPassword = async (userId) => {
@@ -112,8 +120,8 @@ const createSession = (userId, request) => {
   const deviceInfo = sanitizeString(request.headers['user-agent'] || 'Unknown device', 200)
   const ipAddress = sanitizeString(request.ip || '', 64)
   db.prepare(
-    "INSERT INTO sessions (token_hash, user_id, device_info, ip_address, created_at, expires_at) VALUES (?, ?, ?, ?, datetime('now'), ?)",
-  ).run(tokenHash, userId, deviceInfo, ipAddress, Date.now() + sessionLifetime)
+    "INSERT INTO sessions (token_hash, user_id, device_info, ip_address, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, datetime('now'), ?, ?)",
+  ).run(tokenHash, userId, deviceInfo, ipAddress, Date.now() + sessionLifetime, Date.now())
   return token
 }
 
@@ -130,6 +138,7 @@ const sanitizeUser = (u) => ({
   totp_enabled: Boolean(u.totp_enabled),
   can_view_billing: Boolean(u.can_view_billing),
   can_delete_records: Boolean(u.can_delete_records),
+  company_id: u.company_id,
   created_at: u.created_at,
 })
 
@@ -138,16 +147,19 @@ const requireAuth = (request, response, next) => {
   if (!token) return response.status(401).json({ error: 'Authentication required.' })
   const tokenHash = hashToken(token)
   const row = db.prepare(
-    `SELECT s.token_hash, s.expires_at, s.superuser_verified_at, u.*
+    `SELECT s.token_hash, s.expires_at, s.superuser_verified_at, u.*, c.active AS company_active
      FROM sessions s JOIN users u ON u.id = s.user_id
+     JOIN companies c ON c.id = u.company_id
      WHERE s.token_hash = ?`,
   ).get(tokenHash)
 
-  if (!row || row.expires_at < Date.now() || !row.active) {
+  if (!row || row.expires_at < Date.now() || !row.active || !row.company_active) {
     if (row) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash)
     response.clearCookie(cookieName, { path: '/' })
     return response.status(401).json({ error: 'Session expired or account deactivated.' })
   }
+
+  db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(Date.now(), tokenHash)
 
   const isAuthException = (
     (request.method === 'GET' && request.path === '/api/auth/me')
@@ -177,6 +189,151 @@ const requireRole = (...roles) => (request, response, next) => {
     return response.status(403).json({ error: 'Insufficient permissions.' })
   }
   next()
+}
+
+const tenantRecordExists = (table, id, companyId) => {
+  const allowedTables = new Set([
+    'users', 'customers', 'customer_sites', 'assets', 'tasks',
+    'inventory_items', 'quotes', 'task_templates', 'worker_availability',
+  ])
+  if (!allowedTables.has(table)) throw new Error('Unsupported tenant table.')
+  return Boolean(db.prepare(`SELECT id FROM ${table} WHERE id = ? AND company_id = ?`).get(id, companyId))
+}
+
+const SUPERUSER_DB_REAUTH_WINDOW_MS = 15 * 60 * 1000
+const DB_PAGE_SIZE_MAX = 100
+const DB_QUERY_ROW_MAX = 500
+const isSensitiveDbColumn = (name) => /(?:password_hash|serial_hash|token_hash|reset_token_hash|totp_secret|secret)/i.test(name)
+const quoteIdentifier = (identifier) => `"${String(identifier).replace(/"/g, '""')}"`
+
+class DatabaseAdminError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+const requireRecentSuperuserConfirmation = (request, response, next) => {
+  const session = db.prepare('SELECT superuser_verified_at FROM sessions WHERE token_hash = ?')
+    .get(request.sessionHash)
+  const verifiedAt = Number(session?.superuser_verified_at || 0)
+  if (!session || verifiedAt <= 0 || Date.now() - verifiedAt > SUPERUSER_DB_REAUTH_WINDOW_MS || verifiedAt > Date.now() + 60_000) {
+    return response.status(403).json({
+      error: 'Confirm your password again before using Database Inspector.',
+      code: 'SUPERUSER_REAUTH_REQUIRED',
+    })
+  }
+  next()
+}
+
+const getAdminDbTable = (tableName) => {
+  if (typeof tableName !== 'string') return null
+  const table = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? AND name NOT LIKE 'sqlite_%'",
+  ).get(tableName)
+  if (!table) return null
+  const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(table.name)})`).all()
+  return {
+    name: table.name,
+    columns,
+    primaryKey: columns.filter((column) => column.pk > 0).sort((a, b) => a.pk - b.pk),
+  }
+}
+
+const redactDbRow = (row, columns) => Object.fromEntries(
+  columns.map((column) => {
+    const value = row[column.name]
+    if (isSensitiveDbColumn(column.name)) return [column.name, value == null ? value : '[REDACTED]']
+    if (Buffer.isBuffer(value)) return [column.name, `[BLOB ${value.length} bytes]`]
+    return [column.name, value]
+  }),
+)
+
+const normalizeDbRowInput = (row, columns) => {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) {
+    throw new TypeError('Row data must be an object.')
+  }
+  const columnsByName = new Map(columns.map((column) => [column.name, column]))
+  const entries = Object.entries(row)
+  const unknownColumn = entries.find(([name]) => !columnsByName.has(name))
+  if (unknownColumn) throw new TypeError(`Unknown column: ${unknownColumn[0]}`)
+  const sensitiveColumn = entries.find(([name]) => isSensitiveDbColumn(name))
+  if (sensitiveColumn) throw new TypeError(`Sensitive column cannot be changed through the table editor: ${sensitiveColumn[0]}`)
+  const invalidValue = entries.find(([, value]) => value !== null && !['string', 'number', 'boolean'].includes(typeof value))
+  if (invalidValue) throw new TypeError(`Unsupported value for column: ${invalidValue[0]}`)
+  return entries.map(([name, value]) => [name, typeof value === 'boolean' ? Number(value) : value])
+}
+
+const getDbRowId = (column, value) => {
+  if (column.type?.toUpperCase().includes('INT')) {
+    const numericValue = Number(value)
+    if (!Number.isSafeInteger(numericValue)) throw new TypeError('Row id must be a safe integer.')
+    return numericValue
+  }
+  return String(value)
+}
+
+const assertDbAdminSessionIntact = (request) => {
+  let user
+  let session
+  try {
+    user = db.prepare('SELECT role, active FROM users WHERE id = ?').get(request.user.id)
+    session = db.prepare('SELECT user_id, superuser_verified_at FROM sessions WHERE token_hash = ?')
+      .get(request.sessionHash)
+  } catch {
+    throw new Error('The active superuser account and session must remain intact.')
+  }
+  const verifiedAt = Number(session?.superuser_verified_at || 0)
+  if (
+    user?.role !== 'superuser'
+    || !user.active
+    || session?.user_id !== request.user.id
+    || verifiedAt <= 0
+    || Date.now() - verifiedAt > SUPERUSER_DB_REAUTH_WINDOW_MS
+    || verifiedAt > Date.now() + 60_000
+  ) {
+    throw new DatabaseAdminError(403, 'The active superuser account and session must remain intact.')
+  }
+}
+
+const auditDatabaseAction = (request, action, details) => logAudit({
+  actorUserId: request.user.id,
+  action,
+  targetType: 'database',
+  details,
+  ipAddress: request.ip,
+})
+
+const leadingSqlKeyword = (sql) => {
+  let remaining = sql.trimStart()
+  while (remaining.startsWith('--') || remaining.startsWith('/*')) {
+    if (remaining.startsWith('--')) {
+      const newline = remaining.indexOf('\n')
+      if (newline < 0) return ''
+      remaining = remaining.slice(newline + 1).trimStart()
+    } else {
+      const end = remaining.indexOf('*/', 2)
+      if (end < 0) return ''
+      remaining = remaining.slice(end + 2).trimStart()
+    }
+  }
+  return remaining.match(/^([a-z]+)/i)?.[1]?.toUpperCase() || ''
+}
+
+const collectSqlRows = (statement, maxRows) => {
+  const rows = []
+  let truncated = false
+  for (const row of statement.iterate()) {
+    if (rows.length === maxRows) {
+      truncated = true
+      break
+    }
+    rows.push(Object.fromEntries(Object.entries(row).map(([key, value]) => [
+      key,
+      Buffer.isBuffer(value) ? `[BLOB ${value.length} bytes]` : value,
+    ])))
+  }
+  return { rows, truncated }
 }
 
 const app = express()
@@ -269,12 +426,16 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Name, valid email, 12-200 character password, and company serial are required.' })
   }
 
-  const registration = db.prepare('SELECT serial_hash FROM company_registration WHERE id = 1').get()
-  if (!registration) {
+  const submittedSerialHash = crypto.createHash('sha256').update(companySerial).digest()
+  const company = db.prepare('SELECT id, serial_hash, active FROM companies WHERE serial_hash = ?')
+    .get(submittedSerialHash.toString('hex'))
+  if (!company || !company.serial_hash) {
+    return res.status(400).json({ error: 'Company serial is not valid.' })
+  }
+  if (!company.active) {
     return res.status(403).json({ error: 'Company registration is not available. Contact your company administrator.' })
   }
-  const submittedSerialHash = crypto.createHash('sha256').update(companySerial).digest()
-  const storedSerialHash = Buffer.from(registration.serial_hash, 'hex')
+  const storedSerialHash = Buffer.from(company.serial_hash, 'hex')
   if (storedSerialHash.length !== submittedSerialHash.length || !crypto.timingSafeEqual(storedSerialHash, submittedSerialHash)) {
     return res.status(400).json({ error: 'Company serial is not valid.' })
   }
@@ -287,15 +448,15 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
   const passwordHash = await hashPassword(password)
   if (existing) {
     db.prepare(
-      `UPDATE users SET name = ?, password_hash = ?, active = 0, approval_status = 'pending',
+      `UPDATE users SET company_id = ?, name = ?, password_hash = ?, active = 0, approval_status = 'pending',
        must_change_password = 0, reset_token_hash = NULL, reset_token_expires = NULL WHERE id = ?`,
-    ).run(name, passwordHash, existing.id)
+    ).run(company.id, name, passwordHash, existing.id)
   } else {
     try {
       const createPendingUser = db.transaction(() => db.prepare(
-        `INSERT INTO users (name, email, password_hash, role, active, approval_status)
-         VALUES (?, ?, ?, 'worker', 0, 'pending')`,
-      ).run(name, email, passwordHash))
+        `INSERT INTO users (company_id, name, email, password_hash, role, active, approval_status)
+         VALUES (?, ?, ?, ?, 'worker', 0, 'pending')`,
+      ).run(company.id, name, email, passwordHash))
       createPendingUser()
     } catch (error) {
       if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
@@ -314,7 +475,9 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 
   if (!email || !password || password.length > 200) return res.status(400).json({ error: 'Valid email and password are required.' })
 
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email)
+  const user = db.prepare(
+    'SELECT u.* FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ? AND c.active = 1',
+  ).get(email)
   if (!user || !(await verifyPassword(password, user.password_hash))) {
     return res.status(401).json({ error: 'Invalid email or password.' })
   }
@@ -339,7 +502,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const token = createSession(user.id, req)
   setSessionCookie(res, token)
   logAudit({ actorUserId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ipAddress: req.ip })
-  res.json({ user: sanitizeUser(user), settings: getSettingsMap() })
+  res.json({ user: sanitizeUser(user), settings: getSettingsMap(user.company_id) })
 })
 
 app.post('/api/auth/reauth', loginLimiter, requireAuth, async (req, res) => {
@@ -387,9 +550,9 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 app.post('/api/auth/password-reset-request', loginLimiter, (req, res) => {
   const email = sanitizeEmail(req.body?.email)
   if (email) {
-    const user = db.prepare('SELECT id, role, active, approval_status FROM users WHERE email = ?').get(email)
+    const user = db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE email = ?').get(email)
     if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
-      db.prepare("INSERT OR IGNORE INTO password_reset_requests (user_id) VALUES (?)").run(user.id)
+      db.prepare("INSERT OR IGNORE INTO password_reset_requests (company_id, user_id) VALUES (?, ?)").run(user.company_id, user.id)
     }
   }
   res.json({ message: 'If that account can be recovered, a company admin will review the request.' })
@@ -404,7 +567,7 @@ app.post('/api/auth/logout', requireAuth, (req, res) => {
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({
     user: req.user,
-    settings: getSettingsMap(),
+    settings: getSettingsMap(req.user.company_id),
     superuserReauthRequired: req.user.role === 'superuser' && !req.superuserVerified,
   })
 })
@@ -458,7 +621,7 @@ app.delete('/api/auth/sessions/:prefix', requireAuth, (req, res) => {
 app.post('/api/auth/2fa/setup', requireAuth, (req, res) => {
   const secret = generateBase32Secret()
   db.prepare('UPDATE users SET totp_secret = ? WHERE id = ?').run(secret, req.user.id)
-  const issuer = encodeURIComponent(getSettingsMap().company_name || 'TaskIT')
+  const issuer = encodeURIComponent(getSettingsMap(req.user.company_id).company_name || 'TaskIT')
   const account = encodeURIComponent(req.user.email)
   res.json({
     secret,
@@ -486,10 +649,10 @@ app.post('/api/auth/2fa/disable', requireAuth, (req, res) => {
 // --- USERS & DISPATCH (#20, #23, #24, #31, #32, #36) ---
 app.get('/api/users', requireAuth, (req, res) => {
   if (req.user.role === 'worker') {
-    const rows = db.prepare("SELECT id, name, email, role, skills FROM users WHERE active = 1 ORDER BY name ASC").all()
+    const rows = db.prepare("SELECT id, name, email, role, skills FROM users WHERE company_id = ? AND active = 1 ORDER BY name ASC").all(req.user.company_id)
     return res.json({ users: rows.map(sanitizeUser) })
   }
-  const rows = db.prepare('SELECT * FROM users ORDER BY name ASC').all()
+  const rows = db.prepare('SELECT * FROM users WHERE company_id = ? ORDER BY name ASC').all(req.user.company_id)
   res.json({ users: rows.map(sanitizeUser) })
 })
 
@@ -511,7 +674,14 @@ app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), async (re
     return res.status(403).json({ error: 'Company admins can create worker accounts only.' })
   }
   try {
-    const info = await createUser({ name, email, password, role, createdBy: req.user.id })
+    const info = await createUser({
+      name,
+      email,
+      password,
+      role,
+      createdBy: req.user.id,
+      companyId: req.user.company_id,
+    })
     db.prepare('UPDATE users SET skills = ?, hourly_rate = ? WHERE id = ?')
       .run(JSON.stringify(skills), hourlyRate, info.lastInsertRowid)
     logAudit({
@@ -523,35 +693,123 @@ app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), async (re
     })
     const created = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid)
     res.status(201).json({ user: sanitizeUser(created) })
-  } catch (err) {
-    res.status(400).json({ error: 'User could not be created. Email may already be in use.' })
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(400).json({ error: 'User could not be created. Email may already be in use.' })
+    }
+    throw error
   }
 })
 
 app.post('/api/company/serial', requireAuth, requireRole('superuser'), (req, res) => {
   const serial = crypto.randomBytes(24).toString('base64url')
   const serialHash = crypto.createHash('sha256').update(serial).digest('hex')
-  db.prepare(
-    `INSERT INTO company_registration (id, serial_hash, updated_by)
-     VALUES (1, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET serial_hash = excluded.serial_hash, updated_by = excluded.updated_by, updated_at = datetime('now')`,
-  ).run(serialHash, req.user.id)
-  logAudit({ actorUserId: req.user.id, action: 'company.registration_serial_rotated', targetType: 'settings' })
+  const result = db.prepare('UPDATE companies SET serial_hash = ? WHERE id = ? AND active = 1')
+    .run(serialHash, req.user.company_id)
+  if (!result.changes) return res.status(404).json({ error: 'Your company workspace is unavailable.' })
+  logAudit({
+    actorUserId: req.user.id,
+    action: 'company.registration_serial_rotated',
+    targetType: 'company',
+    targetId: req.user.company_id,
+  })
   res.status(201).json({ serial })
 })
 
-app.get('/api/admin/worker-requests', requireAuth, requireRole('admin'), (_req, res) => {
-  const rows = db.prepare(
-    "SELECT * FROM users WHERE role = 'worker' AND approval_status = 'pending' ORDER BY created_at ASC",
+app.get('/api/admin/companies', requireAuth, requireRole('superuser'), (_req, res) => {
+  const companies = db.prepare(
+    `SELECT c.id, c.name, c.active, c.created_at,
+      (SELECT COUNT(*) FROM users u WHERE u.company_id = c.id) AS user_count,
+      (SELECT COUNT(*) FROM users u WHERE u.company_id = c.id AND u.role = 'admin') AS admin_count
+     FROM companies c ORDER BY c.id ASC`,
   ).all()
+  res.json({ companies })
+})
+
+app.post('/api/admin/companies', requireAuth, requireRole('superuser'), async (req, res) => {
+  const companyName = sanitizeString(req.body?.companyName, 100)
+  const adminName = sanitizeString(req.body?.adminName, 100)
+  const adminEmail = sanitizeEmail(req.body?.adminEmail)
+  if (!companyName || companyName.length < 2 || !adminName || adminName.length < 2 || !adminEmail) {
+    return res.status(400).json({ error: 'Company name, administrator name, and valid administrator email are required.' })
+  }
+  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(adminEmail)) {
+    return res.status(409).json({ error: 'An account with this email already exists.' })
+  }
+
+  const serial = crypto.randomBytes(24).toString('base64url')
+  const serialHash = crypto.createHash('sha256').update(serial).digest('hex')
+  const temporaryPassword = crypto.randomBytes(18).toString('base64url')
+  const passwordHash = await hashPassword(temporaryPassword)
+  try {
+    const createCompany = db.transaction(() => {
+      const companyResult = db.prepare(
+        'INSERT INTO companies (name, serial_hash, created_by) VALUES (?, ?, ?)',
+      ).run(companyName, serialHash, req.user.id)
+      const companyId = companyResult.lastInsertRowid
+      const adminResult = db.prepare(
+        `INSERT INTO users (
+          company_id, name, email, password_hash, role, active, approval_status,
+          must_change_password, created_by
+        ) VALUES (?, ?, ?, ?, 'admin', 1, 'approved', 1, ?)`,
+      ).run(companyId, adminName, adminEmail, passwordHash, req.user.id)
+      db.prepare('INSERT INTO company_settings (company_id, key, value) VALUES (?, ?, ?)')
+        .run(companyId, 'company_name', companyName)
+      return { companyId, adminId: adminResult.lastInsertRowid }
+    })
+    const { companyId, adminId } = createCompany()
+    logAudit({
+      actorUserId: req.user.id,
+      action: 'company.created',
+      targetType: 'company',
+      targetId: companyId,
+      details: { companyName, adminEmail },
+    })
+    res.status(201).json({
+      company: { id: companyId, name: companyName },
+      admin: { id: adminId, name: adminName, email: adminEmail },
+      serial,
+      temporaryPassword,
+    })
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'A company with this name or an account with this email already exists.' })
+    }
+    throw error
+  }
+})
+
+app.post('/api/admin/companies/:id/serial', requireAuth, requireRole('superuser'), (req, res) => {
+  const companyId = Number(req.params.id)
+  if (!Number.isSafeInteger(companyId) || companyId < 1) {
+    return res.status(400).json({ error: 'A valid company id is required.' })
+  }
+  const serial = crypto.randomBytes(24).toString('base64url')
+  const serialHash = crypto.createHash('sha256').update(serial).digest('hex')
+  const result = db.prepare('UPDATE companies SET serial_hash = ? WHERE id = ?')
+    .run(serialHash, companyId)
+  if (!result.changes) return res.status(404).json({ error: 'Company not found.' })
+  logAudit({
+    actorUserId: req.user.id,
+    action: 'company.registration_serial_rotated',
+    targetType: 'company',
+    targetId: companyId,
+  })
+  res.status(201).json({ serial })
+})
+
+app.get('/api/admin/worker-requests', requireAuth, requireRole('admin'), (req, res) => {
+  const rows = db.prepare(
+    "SELECT * FROM users WHERE company_id = ? AND role = 'worker' AND approval_status = 'pending' ORDER BY created_at ASC",
+  ).all(req.user.company_id)
   res.json({ requests: rows.map(sanitizeUser) })
 })
 
 app.post('/api/admin/worker-requests/:id/approve', requireAuth, requireRole('admin'), (req, res) => {
   const targetId = Number(req.params.id)
   const result = db.prepare(
-    "UPDATE users SET active = 1, approval_status = 'approved' WHERE id = ? AND role = 'worker' AND approval_status = 'pending'",
-  ).run(targetId)
+    "UPDATE users SET active = 1, approval_status = 'approved' WHERE id = ? AND company_id = ? AND role = 'worker' AND approval_status = 'pending'",
+  ).run(targetId, req.user.company_id)
   if (!result.changes) return res.status(404).json({ error: 'Pending worker request not found.' })
   logAudit({ actorUserId: req.user.id, action: 'user.registration_approved', targetType: 'user', targetId })
   res.json({ ok: true })
@@ -560,26 +818,26 @@ app.post('/api/admin/worker-requests/:id/approve', requireAuth, requireRole('adm
 app.post('/api/admin/worker-requests/:id/reject', requireAuth, requireRole('admin'), (req, res) => {
   const targetId = Number(req.params.id)
   const result = db.prepare(
-    "UPDATE users SET active = 0, approval_status = 'rejected' WHERE id = ? AND role = 'worker' AND approval_status = 'pending'",
-  ).run(targetId)
+    "UPDATE users SET active = 0, approval_status = 'rejected' WHERE id = ? AND company_id = ? AND role = 'worker' AND approval_status = 'pending'",
+  ).run(targetId, req.user.company_id)
   if (!result.changes) return res.status(404).json({ error: 'Pending worker request not found.' })
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
   logAudit({ actorUserId: req.user.id, action: 'user.registration_rejected', targetType: 'user', targetId })
   res.json({ ok: true })
 })
 
-app.get('/api/admin/password-reset-requests', requireAuth, requireRole('admin'), (_req, res) => {
+app.get('/api/admin/password-reset-requests', requireAuth, requireRole('admin'), (req, res) => {
   const requests = db.prepare(
     `SELECT r.id, r.user_id, r.created_at, u.name, u.email, u.role
      FROM password_reset_requests r JOIN users u ON u.id = r.user_id
-     WHERE r.status = 'pending' ORDER BY r.created_at ASC`,
-  ).all()
+     WHERE r.status = 'pending' AND r.company_id = ? ORDER BY r.created_at ASC`,
+  ).all(req.user.company_id)
   res.json({ requests })
 })
 
 app.post('/api/users/:id/reset-password', requireAuth, requireRole('superuser', 'admin'), async (req, res) => {
   const targetId = Number(req.params.id)
-  const target = db.prepare('SELECT role, active, approval_status FROM users WHERE id = ?').get(targetId)
+  const target = db.prepare('SELECT role, active, approval_status FROM users WHERE id = ? AND company_id = ?').get(targetId, req.user.company_id)
   if (!target || target.role === 'superuser' || !target.active || target.approval_status !== 'approved') {
     return res.status(404).json({ error: 'Recoverable account not found.' })
   }
@@ -596,8 +854,8 @@ app.post('/api/admin/password-reset-requests/:id/issue', requireAuth, requireRol
   const resetRequest = db.prepare(
     `SELECT r.user_id, u.role, u.active, u.approval_status
      FROM password_reset_requests r JOIN users u ON u.id = r.user_id
-     WHERE r.id = ? AND r.status = 'pending'`,
-  ).get(requestId)
+     WHERE r.id = ? AND r.status = 'pending' AND r.company_id = ?`,
+  ).get(requestId, req.user.company_id)
   if (!resetRequest || resetRequest.role === 'superuser' || !resetRequest.active || resetRequest.approval_status !== 'approved') {
     return res.status(404).json({ error: 'Pending password recovery request not found.' })
   }
@@ -616,7 +874,7 @@ app.post('/api/admin/password-reset-requests/:id/issue', requireAuth, requireRol
 
 app.patch('/api/users/:id', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
   const targetId = Number(req.params.id)
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId)
+  const target = db.prepare('SELECT * FROM users WHERE id = ? AND company_id = ?').get(targetId, req.user.company_id)
   if (!target) return res.status(404).json({ error: 'User not found.' })
   if (target.role === 'superuser' && req.user.role !== 'superuser') {
     return res.status(403).json({ error: 'Cannot modify a superuser.' })
@@ -639,7 +897,7 @@ app.patch('/api/users/:id', requireAuth, requireRole('superuser', 'admin'), (req
       hourly_rate = COALESCE(?, hourly_rate),
       can_view_billing = COALESCE(?, can_view_billing),
       can_delete_records = COALESCE(?, can_delete_records)
-     WHERE id = ?`,
+     WHERE id = ? AND company_id = ?`,
   ).run(
     validRole,
     active === undefined ? null : (active ? 1 : 0),
@@ -648,6 +906,7 @@ app.patch('/api/users/:id', requireAuth, requireRole('superuser', 'admin'), (req
     can_view_billing === undefined ? null : (can_view_billing ? 1 : 0),
     can_delete_records === undefined ? null : (can_delete_records ? 1 : 0),
     targetId,
+    req.user.company_id,
   )
 
   if (active === false) {
@@ -660,19 +919,19 @@ app.patch('/api/users/:id', requireAuth, requireRole('superuser', 'admin'), (req
     targetId,
     details: { targetId, active, role: validRole },
   })
-  res.json({ user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(targetId)) })
+  res.json({ user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ? AND company_id = ?').get(targetId, req.user.company_id)) })
 })
 
 app.post('/api/users/:id/reset-token', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
   const targetId = Number(req.params.id)
-  const target = db.prepare('SELECT role FROM users WHERE id = ?').get(targetId)
+  const target = db.prepare('SELECT role FROM users WHERE id = ? AND company_id = ?').get(targetId, req.user.company_id)
   if (!target) return res.status(404).json({ error: 'User not found.' })
   if (target.role === 'superuser' && req.user.role !== 'superuser') {
     return res.status(403).json({ error: 'Cannot reset token for a superuser.' })
   }
   const token = crypto.randomBytes(16).toString('hex')
-  db.prepare('UPDATE users SET reset_token_hash = ?, reset_token_expires = ? WHERE id = ?')
-    .run(hashToken(token), Date.now() + 24 * 60 * 60 * 1000, targetId)
+  db.prepare('UPDATE users SET reset_token_hash = ?, reset_token_expires = ? WHERE id = ? AND company_id = ?')
+    .run(hashToken(token), Date.now() + 24 * 60 * 60 * 1000, targetId, req.user.company_id)
   logAudit({ actorUserId: req.user.id, action: 'user.reset_token_generated', targetType: 'user', targetId })
   res.json({ resetToken: token })
 })
@@ -682,19 +941,23 @@ app.get('/api/users/:id/availability', requireAuth, (req, res) => {
   if (req.user.role === 'worker' && req.user.id !== targetId) {
     return res.status(403).json({ error: 'Access denied.' })
   }
-  const rows = db.prepare('SELECT * FROM worker_availability WHERE user_id = ?').all(targetId)
+  const rows = db.prepare('SELECT * FROM worker_availability WHERE user_id = ? AND company_id = ?').all(targetId, req.user.company_id)
   res.json({ availability: rows })
 })
 
 app.put('/api/users/:id/availability', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
   const userId = Number(req.params.id)
+  if (!tenantRecordExists('users', userId, req.user.company_id)) {
+    return res.status(404).json({ error: 'User not found in this company.' })
+  }
   const { entries = [] } = req.body || {}
-  db.prepare('DELETE FROM worker_availability WHERE user_id = ?').run(userId)
+  db.prepare('DELETE FROM worker_availability WHERE user_id = ? AND company_id = ?').run(userId, req.user.company_id)
   const insert = db.prepare(
-    'INSERT INTO worker_availability (user_id, day_of_week, start_time, end_time, is_off, pto_date, notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO worker_availability (company_id, user_id, day_of_week, start_time, end_time, is_off, pto_date, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   )
   for (const e of entries) {
     insert.run(
+      req.user.company_id,
       userId,
       e.day_of_week ?? null,
       sanitizeString(e.start_time, 10) || '08:00',
@@ -708,8 +971,8 @@ app.put('/api/users/:id/availability', requireAuth, requireRole('superuser', 'ad
 })
 
 app.get('/api/dispatch/workload', requireAuth, (req, res) => {
-  const workers = db.prepare("SELECT id, name, skills FROM users WHERE active = 1 AND role IN ('worker', 'admin')").all()
-  const tasks = db.prepare("SELECT id, assigned_to, date, scheduled_start, scheduled_end, estimated_minutes, status FROM tasks WHERE status NOT IN ('Completed', 'Cancelled')").all()
+  const workers = db.prepare("SELECT id, name, skills FROM users WHERE company_id = ? AND active = 1 AND role IN ('worker', 'admin')").all(req.user.company_id)
+  const tasks = db.prepare("SELECT id, assigned_to, date, scheduled_start, scheduled_end, estimated_minutes, status FROM tasks WHERE company_id = ? AND status NOT IN ('Finished', 'Cancelled')").all(req.user.company_id)
   const workload = workers.map((w) => {
     const mine = tasks.filter((t) => t.assigned_to === w.id)
     return {
@@ -726,13 +989,15 @@ app.get('/api/dispatch/workload', requireAuth, (req, res) => {
 // --- TASKS (#1-#10, #15, #17, #18, #19, #21, #22, #26, #28, #29, #30, #41) ---
 const enrichTask = (task, currentUser) => {
   if (!task) return null
-  const checklists = db.prepare('SELECT * FROM task_checklists WHERE task_id = ? ORDER BY sort_order ASC, id ASC').all(task.id)
+  const checklists = db.prepare('SELECT * FROM task_checklists WHERE task_id = ? AND company_id = ? ORDER BY sort_order ASC, id ASC').all(task.id, task.company_id)
   const timeLogs = db.prepare(
-    `SELECT tl.*, u.name AS user_name FROM task_time_logs tl LEFT JOIN users u ON u.id = tl.user_id WHERE tl.task_id = ? ORDER BY tl.id DESC`,
-  ).all(task.id)
-  const photos = db.prepare('SELECT * FROM task_photos WHERE task_id = ? ORDER BY id DESC').all(task.id)
-  const parts = db.prepare('SELECT * FROM task_parts WHERE task_id = ? ORDER BY id DESC').all(task.id)
-  const assignee = task.assigned_to ? db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(task.assigned_to) : null
+    `SELECT tl.*, u.name AS user_name FROM task_time_logs tl LEFT JOIN users u ON u.id = tl.user_id AND u.company_id = tl.company_id WHERE tl.task_id = ? AND tl.company_id = ? ORDER BY tl.id DESC`,
+  ).all(task.id, task.company_id)
+  const photos = db.prepare('SELECT * FROM task_photos WHERE task_id = ? AND company_id = ? ORDER BY id DESC').all(task.id, task.company_id)
+  const parts = db.prepare('SELECT * FROM task_parts WHERE task_id = ? AND company_id = ? ORDER BY id DESC').all(task.id, task.company_id)
+  const assignee = task.assigned_to
+    ? db.prepare('SELECT id, name, email FROM users WHERE id = ? AND company_id = ?').get(task.assigned_to, task.company_id)
+    : null
 
   const isRestrictedWorker = currentUser?.role === 'worker' && !currentUser?.can_view_billing
 
@@ -755,16 +1020,16 @@ app.get('/api/tasks', requireAuth, (req, res) => {
   let rows
   if (req.user.role === 'worker') {
     rows = db.prepare(
-      "SELECT * FROM tasks WHERE (assigned_to = ? OR assigned_to IS NULL) ORDER BY date DESC, id DESC",
-    ).all(req.user.id)
+      "SELECT * FROM tasks WHERE company_id = ? AND (assigned_to = ? OR assigned_to IS NULL) ORDER BY date DESC, id DESC",
+    ).all(req.user.company_id, req.user.id)
   } else {
-    rows = db.prepare('SELECT * FROM tasks ORDER BY date DESC, id DESC').all()
+    rows = db.prepare('SELECT * FROM tasks WHERE company_id = ? ORDER BY date DESC, id DESC').all(req.user.company_id)
   }
 
   const isRestrictedWorker = req.user.role === 'worker' && !req.user.can_view_billing
 
   const tasks = rows.map((t) => {
-    const checklistCount = db.prepare('SELECT COUNT(*) AS total, SUM(completed) AS done FROM task_checklists WHERE task_id = ?').get(t.id)
+    const checklistCount = db.prepare('SELECT COUNT(*) AS total, SUM(completed) AS done FROM task_checklists WHERE task_id = ? AND company_id = ?').get(t.id, req.user.company_id)
     return {
       ...t,
       fee: isRestrictedWorker ? 0 : t.fee,
@@ -778,7 +1043,7 @@ app.get('/api/tasks', requireAuth, (req, res) => {
 
 app.get('/api/tasks/:id', requireAuth, (req, res) => {
   const taskId = Number(req.params.id)
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId)
+  const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   if (!task) return res.status(404).json({ error: 'Task not found.' })
 
   // RLS check for workers
@@ -790,6 +1055,9 @@ app.get('/api/tasks/:id', requireAuth, (req, res) => {
 
 app.post('/api/tasks', requireAuth, (req, res) => {
   const b = req.body || {}
+  if (b.assigned_to && !tenantRecordExists('users', Number(b.assigned_to), req.user.company_id)) {
+    return res.status(404).json({ error: 'Assignee not found in this company.' })
+  }
   const customer = sanitizeString(b.customer, 150)
   const location = sanitizeString(b.location, 250)
   const date = sanitizeString(b.date, 12)
@@ -798,21 +1066,33 @@ app.post('/api/tasks', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Valid date, customer, and location are required.' })
   }
 
-  const status = TASK_STATUSES.includes(b.status) ? b.status : (b.assigned_to ? 'Scheduled' : 'Unassigned')
+  const status = TASK_STATUSES.includes(b.status) ? b.status : 'In Action'
   const priority = TASK_PRIORITIES.includes(b.priority) ? b.priority : 'Normal'
   const portalToken = crypto.randomBytes(16).toString('hex')
   const feedbackToken = crypto.randomBytes(16).toString('hex')
   const fee = sanitizeNumber(b.fee, 0, 0, 1000000)
   const taxRate = sanitizeNumber(b.tax_rate, 0, 0, 100)
+  for (const [table, value, label] of [
+    ['customers', b.customer_id, 'Customer'],
+    ['customer_sites', b.site_id, 'Site'],
+    ['assets', b.asset_id, 'Asset'],
+    ['users', b.assigned_to, 'Assignee'],
+    ['tasks', b.prerequisite_task_id, 'Prerequisite task'],
+  ]) {
+    if (value !== undefined && value !== null && value !== '' && !tenantRecordExists(table, Number(value), req.user.company_id)) {
+      return res.status(404).json({ error: `${label} not found in this company.` })
+    }
+  }
 
   const info = db.prepare(
     `INSERT INTO tasks (
-      date, scheduled_start, scheduled_end, sla_due_at, customer, customer_id, site_id, asset_id,
+      company_id, date, scheduled_start, scheduled_end, sla_due_at, customer, customer_id, site_id, asset_id,
       location, lat, lng, fee, status, priority, assigned_to, prerequisite_task_id,
       recurrence_rule, estimated_minutes, required_skills, internal_notes, customer_notes,
       portal_token, feedback_token, tax_rate, created_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
+    req.user.company_id,
     date,
     sanitizeString(b.scheduled_start, 30),
     sanitizeString(b.scheduled_end, 30),
@@ -842,10 +1122,10 @@ app.post('/api/tasks', requireAuth, (req, res) => {
 
   const taskId = info.lastInsertRowid
   if (Array.isArray(b.checklist)) {
-    const ins = db.prepare('INSERT INTO task_checklists (task_id, title, sort_order) VALUES (?, ?, ?)')
+    const ins = db.prepare('INSERT INTO task_checklists (company_id, task_id, title, sort_order) VALUES (?, ?, ?, ?)')
     b.checklist.forEach((item, idx) => {
       const title = sanitizeString(typeof item === 'string' ? item : item?.title, 200)
-      if (title) ins.run(taskId, title, idx)
+      if (title) ins.run(req.user.company_id, taskId, title, idx)
     })
   }
 
@@ -859,13 +1139,13 @@ app.post('/api/tasks', requireAuth, (req, res) => {
   }
 
   logAudit({ actorUserId: req.user.id, action: 'task.created', targetType: 'task', targetId: taskId })
-  const created = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId)
+  const created = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   res.status(201).json({ task: enrichTask(created, req.user) })
 })
 
 app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
   const taskId = Number(req.params.id)
-  const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId)
+  const existing = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   if (!existing) return res.status(404).json({ error: 'Task not found.' })
 
   // RLS: Workers cannot modify tasks assigned to someone else
@@ -874,27 +1154,30 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
   }
 
   const b = req.body || {}
+  if (b.assigned_to && !tenantRecordExists('users', Number(b.assigned_to), req.user.company_id)) {
+    return res.status(404).json({ error: 'Assignee not found in this company.' })
+  }
 
   // Dependency check (#7)
-  if (b.status && ['En Route', 'In Progress', 'Completed'].includes(b.status) && existing.prerequisite_task_id) {
-    const prereq = db.prepare('SELECT status FROM tasks WHERE id = ?').get(existing.prerequisite_task_id)
-    if (prereq && prereq.status !== 'Completed') {
-      return res.status(400).json({ error: `Prerequisite task #${existing.prerequisite_task_id} must be Completed first.` })
+  if (b.status === 'Finished' && existing.prerequisite_task_id) {
+    const prereq = db.prepare('SELECT status FROM tasks WHERE id = ? AND company_id = ?').get(existing.prerequisite_task_id, req.user.company_id)
+    if (prereq && prereq.status !== 'Finished') {
+      return res.status(400).json({ error: `Prerequisite task #${existing.prerequisite_task_id} must be Finished first.` })
     }
   }
 
   // Checklist completion gate (#3)
-  if (b.status === 'Completed') {
-    const incomplete = db.prepare('SELECT COUNT(*) AS cnt FROM task_checklists WHERE task_id = ? AND completed = 0').get(taskId)
+  if (b.status === 'Finished') {
+    const incomplete = db.prepare('SELECT COUNT(*) AS cnt FROM task_checklists WHERE task_id = ? AND company_id = ? AND completed = 0').get(taskId, req.user.company_id)
     if (incomplete?.cnt > 0) {
-      return res.status(400).json({ error: 'All SOP checklist items must be ticked off before completing this task.' })
+      return res.status(400).json({ error: 'All SOP checklist items must be ticked off before finishing this task.' })
     }
   }
 
   const nextStatus = b.status && TASK_STATUSES.includes(b.status) ? b.status : existing.status
   const nextPriority = b.priority && TASK_PRIORITIES.includes(b.priority) ? b.priority : existing.priority
   const nextPayment = b.payment_state && PAYMENT_STATES.includes(b.payment_state) ? b.payment_state : existing.payment_state
-  const completedAt = nextStatus === 'Completed' && existing.status !== 'Completed' ? new Date().toISOString() : existing.completed_at
+  const completedAt = nextStatus === 'Finished' && existing.status !== 'Finished' ? new Date().toISOString() : existing.completed_at
 
   // Billing protection: Workers cannot edit fees or payments without permission
   const canEditBilling = req.user.role !== 'worker' || req.user.can_view_billing
@@ -917,7 +1200,7 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
       paid_amount = COALESCE(?, paid_amount),
       tax_rate = COALESCE(?, tax_rate),
       completed_at = ?
-     WHERE id = ?`,
+     WHERE id = ? AND company_id = ?`,
   ).run(
     b.date ? sanitizeString(b.date, 12) : null,
     b.scheduled_start ? sanitizeString(b.scheduled_start, 30) : null,
@@ -936,30 +1219,32 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
     canEditBilling && b.tax_rate !== undefined ? sanitizeNumber(b.tax_rate, existing.tax_rate, 0, 100) : null,
     completedAt,
     taskId,
+    req.user.company_id,
   )
 
   // Recurring task generation (#4)
-  if (nextStatus === 'Completed' && existing.status !== 'Completed' && existing.recurrence_rule !== 'none') {
+  if (nextStatus === 'Finished' && existing.status !== 'Finished' && existing.recurrence_rule !== 'none') {
     const d = new Date(existing.date)
     if (existing.recurrence_rule === 'daily') d.setDate(d.getDate() + 1)
     if (existing.recurrence_rule === 'weekly') d.setDate(d.getDate() + 7)
     if (existing.recurrence_rule === 'monthly') d.setMonth(d.getMonth() + 1)
     const nextDate = d.toISOString().slice(0, 10)
     db.prepare(
-      `INSERT INTO tasks (date, customer, customer_id, site_id, asset_id, location, fee, status, priority, assigned_to, recurrence_rule, recurrence_parent_id, estimated_minutes, required_skills, portal_token, feedback_token, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tasks (company_id, date, customer, customer_id, site_id, asset_id, location, fee, status, priority, assigned_to, recurrence_rule, recurrence_parent_id, estimated_minutes, required_skills, portal_token, feedback_token, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'In Action', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      nextDate, existing.customer, existing.customer_id, existing.site_id, existing.asset_id,
+      req.user.company_id, nextDate, existing.customer, existing.customer_id, existing.site_id, existing.asset_id,
       existing.location, existing.fee, existing.priority, existing.assigned_to,
       existing.recurrence_rule, existing.id, existing.estimated_minutes, existing.required_skills,
       crypto.randomBytes(16).toString('hex'), crypto.randomBytes(16).toString('hex'), req.user.id,
     )
   }
 
-  const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId)
+  const updated = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   if (b.status && b.status !== existing.status) {
-    const cust = existing.customer_id ? db.prepare('SELECT email FROM customers WHERE id = ?').get(existing.customer_id) : null
-    await sendCustomerNotification({ task: updated, event: `task.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`, recipientEmail: cust?.email || '' })
+    const cust = existing.customer_id ? db.prepare('SELECT email FROM customers WHERE id = ? AND company_id = ?').get(existing.customer_id, req.user.company_id) : null
+    const event = nextStatus === 'Finished' ? 'task.completed' : `task.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`
+    await sendCustomerNotification({ task: updated, event, recipientEmail: cust?.email || '' })
   }
 
   logAudit({ actorUserId: req.user.id, action: 'task.updated', targetType: 'task', targetId: taskId, details: { nextStatus, nextPriority } })
@@ -971,7 +1256,7 @@ app.delete('/api/tasks/:id', requireAuth, requireRole('superuser', 'admin'), (re
     return res.status(403).json({ error: 'Your account does not have delete permissions.' })
   }
   const taskId = Number(req.params.id)
-  db.prepare('DELETE FROM tasks WHERE id = ?').run(taskId)
+  db.prepare('DELETE FROM tasks WHERE id = ? AND company_id = ?').run(taskId, req.user.company_id)
   logAudit({ actorUserId: req.user.id, action: 'task.deleted', targetType: 'task', targetId: taskId })
   res.json({ ok: true })
 })
@@ -979,37 +1264,43 @@ app.delete('/api/tasks/:id', requireAuth, requireRole('superuser', 'admin'), (re
 // Checklists (#3)
 app.post('/api/tasks/:id/checklists', requireAuth, (req, res) => {
   const taskId = Number(req.params.id)
+  if (!tenantRecordExists('tasks', taskId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Task not found.' })
+  }
   const title = sanitizeString(req.body?.title, 200)
   if (!title) return res.status(400).json({ error: 'Checklist title required.' })
-  const info = db.prepare('INSERT INTO task_checklists (task_id, title) VALUES (?, ?)').run(taskId, title)
-  res.status(201).json({ item: db.prepare('SELECT * FROM task_checklists WHERE id = ?').get(info.lastInsertRowid) })
+  const info = db.prepare('INSERT INTO task_checklists (company_id, task_id, title) VALUES (?, ?, ?)').run(req.user.company_id, taskId, title)
+  res.status(201).json({ item: db.prepare('SELECT * FROM task_checklists WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.patch('/api/tasks/:id/checklists/:itemId', requireAuth, (req, res) => {
   const { completed } = req.body || {}
-  db.prepare('UPDATE task_checklists SET completed = ?, completed_by = ?, completed_at = ? WHERE id = ? AND task_id = ?')
-    .run(completed ? 1 : 0, req.user.id, completed ? new Date().toISOString() : '', Number(req.params.itemId), Number(req.params.id))
+  db.prepare('UPDATE task_checklists SET completed = ?, completed_by = ?, completed_at = ? WHERE id = ? AND task_id = ? AND company_id = ?')
+    .run(completed ? 1 : 0, req.user.id, completed ? new Date().toISOString() : '', Number(req.params.itemId), Number(req.params.id), req.user.company_id)
   res.json({ ok: true })
 })
 
 // Time Tracking (#8)
 app.post('/api/tasks/:id/clock-in', requireAuth, (req, res) => {
   const taskId = Number(req.params.id)
-  const open = db.prepare("SELECT id FROM task_time_logs WHERE task_id = ? AND user_id = ? AND ended_at = ''").get(taskId, req.user.id)
+  if (!tenantRecordExists('tasks', taskId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Task not found.' })
+  }
+  const open = db.prepare("SELECT id FROM task_time_logs WHERE task_id = ? AND user_id = ? AND company_id = ? AND ended_at = ''").get(taskId, req.user.id, req.user.company_id)
   if (open) return res.status(400).json({ error: 'Already clocked in on this task.' })
-  const info = db.prepare('INSERT INTO task_time_logs (task_id, user_id, started_at) VALUES (?, ?, ?)')
-    .run(taskId, req.user.id, new Date().toISOString())
-  res.status(201).json({ log: db.prepare('SELECT * FROM task_time_logs WHERE id = ?').get(info.lastInsertRowid) })
+  const info = db.prepare('INSERT INTO task_time_logs (company_id, task_id, user_id, started_at) VALUES (?, ?, ?, ?)')
+    .run(req.user.company_id, taskId, req.user.id, new Date().toISOString())
+  res.status(201).json({ log: db.prepare('SELECT * FROM task_time_logs WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.post('/api/tasks/:id/clock-out', requireAuth, (req, res) => {
   const taskId = Number(req.params.id)
-  const open = db.prepare("SELECT * FROM task_time_logs WHERE task_id = ? AND user_id = ? AND ended_at = ''").get(taskId, req.user.id)
+  const open = db.prepare("SELECT * FROM task_time_logs WHERE task_id = ? AND user_id = ? AND company_id = ? AND ended_at = ''").get(taskId, req.user.id, req.user.company_id)
   if (!open) return res.status(400).json({ error: 'No active timer found.' })
   const endedAt = new Date().toISOString()
   const durationSeconds = Math.max(1, Math.round((Date.parse(endedAt) - Date.parse(open.started_at)) / 1000))
-  db.prepare('UPDATE task_time_logs SET ended_at = ?, duration_seconds = ? WHERE id = ?')
-    .run(endedAt, durationSeconds, open.id)
+  db.prepare('UPDATE task_time_logs SET ended_at = ?, duration_seconds = ? WHERE id = ? AND company_id = ?')
+    .run(endedAt, durationSeconds, open.id, req.user.company_id)
   res.json({ ok: true, duration_seconds: durationSeconds })
 })
 
@@ -1021,9 +1312,13 @@ app.post('/api/tasks/:id/photos', requireAuth, (req, res) => {
   const amount = sanitizeNumber(req.body?.amount, 0, 0, 100000)
 
   if (!dataUrl) return res.status(400).json({ error: 'Valid image file required.' })
-  const info = db.prepare('INSERT INTO task_photos (task_id, user_id, kind, data_url, caption, amount) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(Number(req.params.id), req.user.id, kind, dataUrl, caption, amount)
-  res.status(201).json({ photo: db.prepare('SELECT * FROM task_photos WHERE id = ?').get(info.lastInsertRowid) })
+  const taskId = Number(req.params.id)
+  if (!tenantRecordExists('tasks', taskId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Task not found.' })
+  }
+  const info = db.prepare('INSERT INTO task_photos (company_id, task_id, user_id, kind, data_url, caption, amount) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(req.user.company_id, taskId, req.user.id, kind, dataUrl, caption, amount)
+  res.status(201).json({ photo: db.prepare('SELECT * FROM task_photos WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 // Parts used (#26)
@@ -1035,14 +1330,20 @@ app.post('/api/tasks/:id/parts', requireAuth, (req, res) => {
   const inventoryItemId = req.body?.inventory_item_id ? Number(req.body.inventory_item_id) : null
 
   if (!itemName) return res.status(400).json({ error: 'Valid item name required.' })
-  const info = db.prepare(
-    'INSERT INTO task_parts (task_id, inventory_item_id, item_name, quantity, unit_price, added_by) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(taskId, inventoryItemId, itemName, quantity, unitPrice, req.user.id)
-  if (inventoryItemId) {
-    db.prepare('UPDATE inventory_items SET quantity = MAX(0, quantity - ?) WHERE id = ?')
-      .run(quantity, inventoryItemId)
+  if (!tenantRecordExists('tasks', taskId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Task not found.' })
   }
-  res.status(201).json({ part: db.prepare('SELECT * FROM task_parts WHERE id = ?').get(info.lastInsertRowid) })
+  if (inventoryItemId && !tenantRecordExists('inventory_items', inventoryItemId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Equipment item not found in this company.' })
+  }
+  const info = db.prepare(
+    'INSERT INTO task_parts (company_id, task_id, inventory_item_id, item_name, quantity, unit_price, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(req.user.company_id, taskId, inventoryItemId, itemName, quantity, unitPrice, req.user.id)
+  if (inventoryItemId) {
+    db.prepare('UPDATE inventory_items SET quantity = MAX(0, quantity - ?) WHERE id = ? AND company_id = ?')
+      .run(quantity, inventoryItemId, req.user.company_id)
+  }
+  res.status(201).json({ part: db.prepare('SELECT * FROM task_parts WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 // Digital Signature (#15)
@@ -1050,8 +1351,8 @@ app.post('/api/tasks/:id/signature', requireAuth, (req, res) => {
   const signatureData = sanitizeDataUrl(req.body?.signature_data)
   const signedBy = sanitizeString(req.body?.signed_by, 100)
   if (!signatureData || !signedBy) return res.status(400).json({ error: 'Valid signature image and signer name required.' })
-  db.prepare('UPDATE tasks SET signature_data = ?, signed_by = ?, signed_at = ? WHERE id = ?')
-    .run(signatureData, signedBy, new Date().toISOString(), Number(req.params.id))
+  db.prepare('UPDATE tasks SET signature_data = ?, signed_by = ?, signed_at = ? WHERE id = ? AND company_id = ?')
+    .run(signatureData, signedBy, new Date().toISOString(), Number(req.params.id), req.user.company_id)
   res.json({ ok: true })
 })
 
@@ -1059,16 +1360,16 @@ app.post('/api/tasks/:id/signature', requireAuth, (req, res) => {
 app.post('/api/tasks/:id/checkin', requireAuth, (req, res) => {
   const lat = sanitizeNumber(req.body?.lat, 0, -90, 90)
   const lng = sanitizeNumber(req.body?.lng, 0, -180, 180)
-  db.prepare('UPDATE tasks SET gps_checkin_lat = ?, gps_checkin_lng = ?, gps_checkin_at = ? WHERE id = ?')
-    .run(lat, lng, new Date().toISOString(), Number(req.params.id))
+  db.prepare('UPDATE tasks SET gps_checkin_lat = ?, gps_checkin_lng = ?, gps_checkin_at = ? WHERE id = ? AND company_id = ?')
+    .run(lat, lng, new Date().toISOString(), Number(req.params.id), req.user.company_id)
   res.json({ ok: true })
 })
 
 // Printable Branded Invoice / Work Order (#28, #41) - Fully HTML escaped against XSS
 app.get('/api/tasks/:id/invoice', requireAuth, (req, res) => {
-  const task = enrichTask(db.prepare('SELECT * FROM tasks WHERE id = ?').get(Number(req.params.id)), req.user)
+  const task = enrichTask(db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(Number(req.params.id), req.user.company_id), req.user)
   if (!task) return res.status(404).send('Not found')
-  const settings = getSettingsMap()
+  const settings = getSettingsMap(req.user.company_id)
   const partsTotal = task.parts.reduce((s, p) => s + p.quantity * p.unit_price, 0)
   const subtotal = Number(task.fee || 0) + partsTotal
   const tax = subtotal * (Number(task.tax_rate || 0) / 100)
@@ -1094,7 +1395,7 @@ app.get('/api/tasks/:id/invoice', requireAuth, (req, res) => {
 
 // Templates (#5)
 app.get('/api/templates', requireAuth, (req, res) => {
-  res.json({ templates: db.prepare('SELECT * FROM task_templates ORDER BY name ASC').all() })
+  res.json({ templates: db.prepare('SELECT * FROM task_templates WHERE company_id = ? ORDER BY name ASC').all(req.user.company_id) })
 })
 
 app.post('/api/templates', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
@@ -1108,20 +1409,20 @@ app.post('/api/templates', requireAuth, requireRole('superuser', 'admin'), (req,
 
   if (!name) return res.status(400).json({ error: 'Template name required.' })
   const info = db.prepare(
-    'INSERT INTO task_templates (name, description, priority, estimated_minutes, checklist, default_fee, required_skills) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(name, description, priority, estimatedMinutes, JSON.stringify(checklist), defaultFee, JSON.stringify(requiredSkills))
-  res.status(201).json({ template: db.prepare('SELECT * FROM task_templates WHERE id = ?').get(info.lastInsertRowid) })
+    'INSERT INTO task_templates (company_id, name, description, priority, estimated_minutes, checklist, default_fee, required_skills) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(req.user.company_id, name, description, priority, estimatedMinutes, JSON.stringify(checklist), defaultFee, JSON.stringify(requiredSkills))
+  res.status(201).json({ template: db.prepare('SELECT * FROM task_templates WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.delete('/api/templates/:id', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
-  db.prepare('DELETE FROM task_templates WHERE id = ?').run(Number(req.params.id))
+  db.prepare('DELETE FROM task_templates WHERE id = ? AND company_id = ?').run(Number(req.params.id), req.user.company_id)
   res.json({ ok: true })
 })
 
 // --- CRM & CLIENT PORTAL (#11 - #14, #17, #18) ---
 app.get('/api/customers', requireAuth, (req, res) => {
-  const customers = db.prepare('SELECT * FROM customers ORDER BY name ASC').all()
-  const sites = db.prepare('SELECT * FROM customer_sites').all()
+  const customers = db.prepare('SELECT * FROM customers WHERE company_id = ? ORDER BY name ASC').all(req.user.company_id)
+  const sites = db.prepare('SELECT * FROM customer_sites WHERE company_id = ?').all(req.user.company_id)
   res.json({
     customers: customers.map((c) => ({ ...c, sites: sites.filter((s) => s.customer_id === c.id) })),
   })
@@ -1135,9 +1436,9 @@ app.post('/api/customers', requireAuth, (req, res) => {
   const notes = sanitizeString(req.body?.notes, 1000)
 
   if (!name) return res.status(400).json({ error: 'Valid customer name required.' })
-  const info = db.prepare('INSERT INTO customers (name, email, phone, billing_address, notes) VALUES (?, ?, ?, ?, ?)')
-    .run(name, email, phone, billingAddress, notes)
-  res.status(201).json({ customer: db.prepare('SELECT * FROM customers WHERE id = ?').get(info.lastInsertRowid) })
+  const info = db.prepare('INSERT INTO customers (company_id, name, email, phone, billing_address, notes) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(req.user.company_id, name, email, phone, billingAddress, notes)
+  res.status(201).json({ customer: db.prepare('SELECT * FROM customers WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.post('/api/customers/:id/sites', requireAuth, (req, res) => {
@@ -1148,19 +1449,27 @@ app.post('/api/customers/:id/sites', requireAuth, (req, res) => {
   const notes = sanitizeString(req.body?.notes, 500)
 
   if (!siteName || !address) return res.status(400).json({ error: 'Site name and address required.' })
-  const info = db.prepare('INSERT INTO customer_sites (customer_id, site_name, address, lat, lng, notes) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(Number(req.params.id), siteName, address, lat, lng, notes)
-  res.status(201).json({ site: db.prepare('SELECT * FROM customer_sites WHERE id = ?').get(info.lastInsertRowid) })
+  const customerId = Number(req.params.id)
+  if (!tenantRecordExists('customers', customerId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Customer not found.' })
+  }
+  const info = db.prepare('INSERT INTO customer_sites (company_id, customer_id, site_name, address, lat, lng, notes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(req.user.company_id, customerId, siteName, address, lat, lng, notes)
+  res.status(201).json({ site: db.prepare('SELECT * FROM customer_sites WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.get('/api/customers/:id/history', requireAuth, (req, res) => {
-  const tasks = db.prepare('SELECT * FROM tasks WHERE customer_id = ? ORDER BY date DESC').all(Number(req.params.id))
-  const assets = db.prepare('SELECT * FROM assets WHERE customer_id = ?').all(Number(req.params.id))
+  const customerId = Number(req.params.id)
+  if (!tenantRecordExists('customers', customerId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Customer not found.' })
+  }
+  const tasks = db.prepare('SELECT * FROM tasks WHERE customer_id = ? AND company_id = ? ORDER BY date DESC').all(customerId, req.user.company_id)
+  const assets = db.prepare('SELECT * FROM assets WHERE customer_id = ? AND company_id = ?').all(customerId, req.user.company_id)
   res.json({ tasks, assets })
 })
 
 app.get('/api/assets', requireAuth, (req, res) => {
-  const rows = db.prepare('SELECT a.*, c.name AS customer_name FROM assets a LEFT JOIN customers c ON c.id = a.customer_id ORDER BY a.id DESC').all()
+  const rows = db.prepare('SELECT a.*, c.name AS customer_name FROM assets a LEFT JOIN customers c ON c.id = a.customer_id AND c.company_id = a.company_id WHERE a.company_id = ? ORDER BY a.id DESC').all(req.user.company_id)
   res.json({ assets: rows })
 })
 
@@ -1174,19 +1483,27 @@ app.post('/api/assets', requireAuth, (req, res) => {
   const maintenanceLog = sanitizeString(req.body?.maintenance_log, 2000)
 
   if (!customerId || !name) return res.status(400).json({ error: 'Customer and asset name required.' })
+  if (!tenantRecordExists('customers', customerId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Customer not found in this company.' })
+  }
+  if (siteId && !tenantRecordExists('customer_sites', siteId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Site not found in this company.' })
+  }
   const info = db.prepare(
-    'INSERT INTO assets (customer_id, site_id, name, serial_number, model, warranty_expires, maintenance_log) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(customerId, siteId, name, serialNumber, model, warrantyExpires, maintenanceLog)
-  res.status(201).json({ asset: db.prepare('SELECT * FROM assets WHERE id = ?').get(info.lastInsertRowid) })
+    'INSERT INTO assets (company_id, customer_id, site_id, name, serial_number, model, warranty_expires, maintenance_log) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(req.user.company_id, customerId, siteId, name, serialNumber, model, warrantyExpires, maintenanceLog)
+  res.status(201).json({ asset: db.prepare('SELECT * FROM assets WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 // Public Read-Only Client Portal & Feedback (#17, #18) with rate limiting
 app.get('/api/portal/:token', publicPortalLimiter, (req, res) => {
   const token = sanitizeString(req.params.token, 64)
-  const task = db.prepare('SELECT id, date, customer, location, status, priority, customer_notes, fee, payment_state, signed_by, signed_at, completed_at FROM tasks WHERE portal_token = ?')
+  const task = db.prepare('SELECT company_id, id, date, customer, location, status, priority, customer_notes, fee, payment_state, signed_by, signed_at, completed_at FROM tasks WHERE portal_token = ?')
     .get(token)
   if (!task) return res.status(404).json({ error: 'Portal link not found or expired.' })
-  res.json({ task, company: getSettingsMap().company_name })
+  const companyName = getSettingsMap(task.company_id).company_name
+  const publicTask = Object.fromEntries(Object.entries(task).filter(([key]) => key !== 'company_id'))
+  res.json({ task: publicTask, company: companyName })
 })
 
 app.post('/api/feedback/:token', publicPortalLimiter, (req, res) => {
@@ -1202,7 +1519,7 @@ app.post('/api/feedback/:token', publicPortalLimiter, (req, res) => {
 
 // --- QUOTES & INVENTORY (#25, #26, #27) ---
 app.get('/api/quotes', requireAuth, (req, res) => {
-  res.json({ quotes: db.prepare('SELECT * FROM quotes ORDER BY id DESC').all() })
+  res.json({ quotes: db.prepare('SELECT * FROM quotes WHERE company_id = ? ORDER BY id DESC').all(req.user.company_id) })
 })
 
 app.post('/api/quotes', requireAuth, (req, res) => {
@@ -1216,22 +1533,26 @@ app.post('/api/quotes', requireAuth, (req, res) => {
   const taxRate = sanitizeNumber(req.body?.tax_rate, 0, 0, 100)
 
   if (!title) return res.status(400).json({ error: 'Quote title required.' })
+  if (customerId && !tenantRecordExists('customers', customerId, req.user.company_id)) {
+    return res.status(404).json({ error: 'Customer not found in this company.' })
+  }
   const subtotal = items.reduce((s, i) => s + i.qty * i.price, 0)
   const total = subtotal * (1 + taxRate / 100)
   const info = db.prepare(
-    'INSERT INTO quotes (customer_id, title, items, subtotal, tax_rate, total, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(customerId, title, JSON.stringify(items), subtotal, taxRate, total, req.user.id)
-  res.status(201).json({ quote: db.prepare('SELECT * FROM quotes WHERE id = ?').get(info.lastInsertRowid) })
+    'INSERT INTO quotes (company_id, customer_id, title, items, subtotal, tax_rate, total, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(req.user.company_id, customerId, title, JSON.stringify(items), subtotal, taxRate, total, req.user.id)
+  res.status(201).json({ quote: db.prepare('SELECT * FROM quotes WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.post('/api/quotes/:id/convert', requireAuth, (req, res) => {
-  const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(req.params.id))
+  const quote = db.prepare('SELECT * FROM quotes WHERE id = ? AND company_id = ?').get(Number(req.params.id), req.user.company_id)
   if (!quote) return res.status(404).json({ error: 'Quote not found.' })
-  const customer = quote.customer_id ? db.prepare('SELECT * FROM customers WHERE id = ?').get(quote.customer_id) : null
+  const customer = quote.customer_id ? db.prepare('SELECT * FROM customers WHERE id = ? AND company_id = ?').get(quote.customer_id, req.user.company_id) : null
   const info = db.prepare(
-    `INSERT INTO tasks (date, customer, customer_id, location, fee, status, tax_rate, portal_token, feedback_token, created_by)
-     VALUES (?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?, ?)`,
+    `INSERT INTO tasks (company_id, date, customer, customer_id, location, fee, status, tax_rate, portal_token, feedback_token, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, 'In Action', ?, ?, ?, ?)`,
   ).run(
+    req.user.company_id,
     new Date().toISOString().slice(0, 10),
     customer?.name || quote.title,
     quote.customer_id,
@@ -1242,12 +1563,12 @@ app.post('/api/quotes/:id/convert', requireAuth, (req, res) => {
     crypto.randomBytes(16).toString('hex'),
     req.user.id,
   )
-  db.prepare("UPDATE quotes SET status = 'Converted', task_id = ? WHERE id = ?").run(info.lastInsertRowid, quote.id)
+  db.prepare("UPDATE quotes SET status = 'Converted', task_id = ? WHERE id = ? AND company_id = ?").run(info.lastInsertRowid, quote.id, req.user.company_id)
   res.json({ taskId: info.lastInsertRowid })
 })
 
 app.get('/api/inventory', requireAuth, (req, res) => {
-  res.json({ items: db.prepare('SELECT * FROM inventory_items ORDER BY name ASC').all() })
+  res.json({ items: db.prepare('SELECT * FROM inventory_items WHERE company_id = ? ORDER BY name ASC').all(req.user.company_id) })
 })
 
 app.post('/api/inventory', requireAuth, (req, res) => {
@@ -1258,9 +1579,9 @@ app.post('/api/inventory', requireAuth, (req, res) => {
 
   if (!name) return res.status(400).json({ error: 'Item name required.' })
   const info = db.prepare(
-    'INSERT INTO inventory_items (name, quantity, unit_cost, purchased_by) VALUES (?, ?, ?, ?)',
-  ).run(name, quantity, unitCost, purchasedBy)
-  res.status(201).json({ item: db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(info.lastInsertRowid) })
+    'INSERT INTO inventory_items (company_id, name, quantity, unit_cost, purchased_by) VALUES (?, ?, ?, ?, ?)',
+  ).run(req.user.company_id, name, quantity, unitCost, purchasedBy)
+  res.status(201).json({ item: db.prepare('SELECT * FROM inventory_items WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
 app.patch('/api/inventory/:id', requireAuth, (req, res) => {
@@ -1269,8 +1590,9 @@ app.patch('/api/inventory/:id', requireAuth, (req, res) => {
   const unitCost = req.body?.unit_cost !== undefined ? sanitizeNumber(req.body.unit_cost, 0, 0, 100000) : null
   const purchasedBy = req.body?.purchased_by !== undefined ? sanitizeString(req.body.purchased_by, 100) : null
 
-  db.prepare('UPDATE inventory_items SET quantity = COALESCE(?, quantity), min_stock = COALESCE(?, min_stock), unit_cost = COALESCE(?, unit_cost), purchased_by = COALESCE(?, purchased_by) WHERE id = ?')
-    .run(quantity, minStock, unitCost, purchasedBy, Number(req.params.id))
+  const result = db.prepare('UPDATE inventory_items SET quantity = COALESCE(?, quantity), min_stock = COALESCE(?, min_stock), unit_cost = COALESCE(?, unit_cost), purchased_by = COALESCE(?, purchased_by) WHERE id = ? AND company_id = ?')
+    .run(quantity, minStock, unitCost, purchasedBy, Number(req.params.id), req.user.company_id)
+  if (!result.changes) return res.status(404).json({ error: 'Equipment item not found.' })
   res.json({ ok: true })
 })
 
@@ -1278,38 +1600,111 @@ app.patch('/api/inventory/:id', requireAuth, (req, res) => {
 app.get('/api/analytics/dashboard', requireAuth, (req, res) => {
   const today = new Date().toISOString().slice(0, 10)
   const monthPrefix = today.slice(0, 7)
-  const openTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status NOT IN ('Completed', 'Cancelled')").get().c
-  const overdueTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status NOT IN ('Completed', 'Cancelled') AND date < ?").get(today).c
-  const todayCompletions = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status = 'Completed' AND completed_at LIKE ?").get(`${today}%`).c
+  const openTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE company_id = ? AND status NOT IN ('Finished', 'Cancelled')").get(req.user.company_id).c
+  const overdueTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE company_id = ? AND status NOT IN ('Finished', 'Cancelled') AND date < ?").get(req.user.company_id, today).c
+  const todayCompletions = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE company_id = ? AND status = 'Finished' AND completed_at LIKE ?").get(req.user.company_id, `${today}%`).c
 
   const isRestrictedWorker = req.user.role === 'worker' && !req.user.can_view_billing
   const monthlyRevenue = isRestrictedWorker
     ? 0
-    : (db.prepare("SELECT COALESCE(SUM(fee), 0) AS rev FROM tasks WHERE date LIKE ? AND payment_state = 'Paid'").get(`${monthPrefix}%`).rev)
+    : (db.prepare("SELECT COALESCE(SUM(fee), 0) AS rev FROM tasks WHERE company_id = ? AND date LIKE ? AND payment_state = 'Paid'").get(req.user.company_id, `${monthPrefix}%`).rev)
 
-  const lowStockCount = db.prepare('SELECT COUNT(*) AS c FROM inventory_items WHERE quantity <= min_stock').get().c
+  const lowStockCount = db.prepare('SELECT COUNT(*) AS c FROM inventory_items WHERE company_id = ? AND quantity <= min_stock').get(req.user.company_id).c
 
   const productivity = db.prepare(
     `SELECT u.id, u.name,
       COUNT(t.id) AS total_tasks,
-      SUM(CASE WHEN t.status = 'Completed' THEN 1 ELSE 0 END) AS completed_tasks,
+      SUM(CASE WHEN t.status = 'Finished' THEN 1 ELSE 0 END) AS completed_tasks,
       COALESCE(SUM(t.estimated_minutes), 0) AS estimated_minutes
-     FROM users u LEFT JOIN tasks t ON t.assigned_to = u.id
-     WHERE u.active = 1 GROUP BY u.id`,
-  ).all()
+     FROM users u LEFT JOIN tasks t ON t.assigned_to = u.id AND t.company_id = u.company_id
+     WHERE u.company_id = ? AND u.active = 1 GROUP BY u.id`,
+  ).all(req.user.company_id)
+
+  const assignmentParams = [req.user.company_id, today]
+  let assignmentWorkerFilter = ''
+  if (req.user.role === 'worker') {
+    assignmentWorkerFilter = ' AND t.assigned_to = ?'
+    assignmentParams.push(req.user.id)
+  }
+  const todayAssignments = db.prepare(
+    `SELECT t.id, t.customer, t.location, t.fee, t.scheduled_start, t.scheduled_end, t.status,
+      u.name AS assignee_name, u.role AS assignee_role
+     FROM tasks t JOIN users u ON u.id = t.assigned_to AND u.company_id = t.company_id
+     WHERE t.company_id = ? AND t.date = ? AND t.status != 'Cancelled'
+       AND u.role IN ('worker', 'admin')${assignmentWorkerFilter}
+     ORDER BY CASE WHEN t.scheduled_start = '' THEN 1 ELSE 0 END, t.scheduled_start, t.id`,
+  ).all(...assignmentParams).map((assignment) => ({
+    ...assignment,
+    fee: isRestrictedWorker ? null : Number(assignment.fee || 0),
+  }))
 
   res.json({
     kpis: { openTasks, overdueTasks, todayCompletions, monthlyRevenue, lowStockCount },
     productivity,
+    todayAssignments,
   })
+})
+
+app.post('/api/analytics/page-view', requireAuth, (req, res) => {
+  const pageName = sanitizeString(req.body?.page, 50)
+  if (!TRACKED_PAGE_NAMES.has(pageName)) {
+    return res.status(400).json({ error: 'Choose a valid TaskIT page to record.' })
+  }
+  db.prepare('INSERT INTO page_views (company_id, user_id, page_name) VALUES (?, ?, ?)')
+    .run(req.user.company_id, req.user.id, pageName)
+  res.status(201).json({ ok: true })
+})
+
+app.get('/api/reports', requireAuth, (req, res) => {
+  const reports = req.user.role === 'worker'
+    ? db.prepare(
+      `SELECT r.*, u.name AS submitter_name FROM user_reports r
+       JOIN users u ON u.id = r.submitted_by AND u.company_id = r.company_id
+       WHERE r.company_id = ? AND r.submitted_by = ? ORDER BY r.id DESC LIMIT 100`,
+    ).all(req.user.company_id, req.user.id)
+    : req.user.role === 'superuser'
+      ? db.prepare(
+        `SELECT r.*, u.name AS submitter_name, c.name AS company_name
+         FROM user_reports r
+         JOIN users u ON u.id = r.submitted_by AND u.company_id = r.company_id
+         JOIN companies c ON c.id = r.company_id
+         ORDER BY r.id DESC LIMIT 100`,
+      ).all()
+    : db.prepare(
+      `SELECT r.*, u.name AS submitter_name FROM user_reports r
+       JOIN users u ON u.id = r.submitted_by AND u.company_id = r.company_id
+       WHERE r.company_id = ? ORDER BY r.id DESC LIMIT 100`,
+    ).all(req.user.company_id)
+  res.json({ reports })
+})
+
+app.post('/api/reports', requireAuth, (req, res) => {
+  const type = req.body?.type
+  const subject = sanitizeString(req.body?.subject, 120)
+  const description = sanitizeString(req.body?.description, 3000)
+  if (!['bug', 'suggestion'].includes(type)) {
+    return res.status(400).json({ error: 'Choose Bug report or Suggestion.' })
+  }
+  if (!subject || !description) {
+    return res.status(400).json({ error: 'A subject and description are required.' })
+  }
+  const result = db.prepare(
+    'INSERT INTO user_reports (company_id, submitted_by, type, subject, description) VALUES (?, ?, ?, ?, ?)',
+  ).run(req.user.company_id, req.user.id, type, subject, description)
+  logAudit({ actorUserId: req.user.id, action: 'user_report.submitted', targetType: 'user_report', targetId: result.lastInsertRowid })
+  const report = db.prepare(
+    `SELECT r.*, u.name AS submitter_name FROM user_reports r
+     JOIN users u ON u.id = r.submitted_by WHERE r.id = ? AND r.company_id = ?`,
+  ).get(result.lastInsertRowid, req.user.company_id)
+  res.status(201).json({ report })
 })
 
 app.get('/api/export/:type', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
   const type = req.params.type
   let rows = []
-  if (type === 'tasks' || type === 'invoices') rows = db.prepare('SELECT id, date, customer, location, status, priority, fee, payment_state, created_at FROM tasks').all()
-  else if (type === 'customers') rows = db.prepare('SELECT * FROM customers').all()
-  else if (type === 'time_logs') rows = db.prepare('SELECT * FROM task_time_logs').all()
+  if (type === 'tasks' || type === 'invoices') rows = db.prepare('SELECT id, date, customer, location, status, priority, fee, payment_state, created_at FROM tasks WHERE company_id = ?').all(req.user.company_id)
+  else if (type === 'customers') rows = db.prepare('SELECT * FROM customers WHERE company_id = ?').all(req.user.company_id)
+  else if (type === 'time_logs') rows = db.prepare('SELECT * FROM task_time_logs WHERE company_id = ?').all(req.user.company_id)
   else return res.status(400).json({ error: 'Unknown export type.' })
 
   const headers = rows.length ? Object.keys(rows[0]) : ['empty']
@@ -1327,44 +1722,397 @@ app.get('/api/search', requireAuth, (req, res) => {
   const rawQ = sanitizeString(req.query.q, 100)
   if (!rawQ) return res.json({ tasks: [], customers: [], users: [] })
   const q = `%${rawQ}%`
-  const tasks = db.prepare('SELECT id, date, customer, location, status FROM tasks WHERE customer LIKE ? OR location LIKE ? LIMIT 10').all(q, q)
-  const customers = db.prepare('SELECT id, name, email, phone FROM customers WHERE name LIKE ? OR email LIKE ? LIMIT 10').all(q, q)
-  const users = db.prepare('SELECT id, name, email, role FROM users WHERE name LIKE ? OR email LIKE ? LIMIT 10').all(q, q)
+  const tasks = db.prepare('SELECT id, date, customer, location, status FROM tasks WHERE company_id = ? AND (customer LIKE ? OR location LIKE ?) LIMIT 10').all(req.user.company_id, q, q)
+  const customers = db.prepare('SELECT id, name, email, phone FROM customers WHERE company_id = ? AND (name LIKE ? OR email LIKE ?) LIMIT 10').all(req.user.company_id, q, q)
+  const users = db.prepare('SELECT id, name, email, role FROM users WHERE company_id = ? AND (name LIKE ? OR email LIKE ?) LIMIT 10').all(req.user.company_id, q, q)
   res.json({ tasks, customers, users })
 })
 
 app.get('/api/notifications', requireAuth, (req, res) => {
-  const rows = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id)
+  const rows = db.prepare('SELECT * FROM notifications WHERE user_id = ? AND company_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id, req.user.company_id)
   res.json({ notifications: rows })
 })
 
 app.post('/api/notifications/read-all', requireAuth, (req, res) => {
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id)
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND company_id = ?').run(req.user.id, req.user.company_id)
   res.json({ ok: true })
 })
 
 app.get('/api/audit-log', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
   const rows = db.prepare(
-    'SELECT a.*, u.name AS actor_name FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id ORDER BY a.id DESC LIMIT 100',
-  ).all()
+    'SELECT a.*, u.name AS actor_name FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id AND u.company_id = a.company_id WHERE a.company_id = ? ORDER BY a.id DESC LIMIT 100',
+  ).all(req.user.company_id)
   res.json({ logs: rows })
 })
 
 app.get('/api/settings', requireAuth, (req, res) => {
-  res.json({ settings: getSettingsMap() })
+  res.json({ settings: getSettingsMap(req.user.company_id) })
 })
 
 app.put('/api/settings', requireAuth, requireRole('superuser'), (req, res) => {
-  const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+  const upsert = db.prepare(
+    `INSERT INTO company_settings (company_id, key, value) VALUES (?, ?, ?)
+     ON CONFLICT(company_id, key) DO UPDATE SET value = excluded.value`,
+  )
   for (const [k, v] of Object.entries(req.body || {})) {
     const safeKey = sanitizeString(k, 50)
     const safeVal = sanitizeString(v, 1000)
     if (safeKey) {
-      upsert.run(safeKey, safeVal)
+      if (safeKey === 'company_name' && safeVal.length < 2) {
+        return res.status(400).json({ error: 'Company name must have at least 2 characters.' })
+      }
+      if (safeKey === 'company_name') {
+        try {
+          db.prepare('UPDATE companies SET name = ? WHERE id = ?').run(safeVal, req.user.company_id)
+        } catch (error) {
+          if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+            return res.status(409).json({ error: 'A company with that name already exists.' })
+          }
+          throw error
+        }
+      }
+      upsert.run(req.user.company_id, safeKey, safeVal)
     }
   }
   logAudit({ actorUserId: req.user.id, action: 'settings.updated', targetType: 'settings' })
-  res.json({ settings: getSettingsMap() })
+  res.json({ settings: getSettingsMap(req.user.company_id) })
+})
+
+const requireDatabaseInspector = [requireAuth, requireRole('superuser'), requireRecentSuperuserConfirmation]
+
+app.use('/api/admin/db', ...requireDatabaseInspector, (req, res, next) => {
+  const startedAt = performance.now()
+  const sql = req.method === 'POST' && req.path === '/query' && typeof req.body?.sql === 'string'
+    ? req.body.sql
+    : ''
+  const sqlHash = sql ? crypto.createHash('sha256').update(sql).digest('hex') : undefined
+  const type = sql ? leadingSqlKeyword(sql) : undefined
+  res.once('finish', () => {
+    if (res.statusCode >= 400) {
+      auditDatabaseAction(req, 'database.admin.request.failed', {
+        method: req.method,
+        path: req.path,
+        statusCode: res.statusCode,
+        ...(type ? { type } : {}),
+        ...(sqlHash ? { sqlHash } : {}),
+        durationMs: Math.round(performance.now() - startedAt),
+      })
+    }
+  })
+  next()
+})
+
+app.get('/api/admin/db/metrics', (req, res) => {
+  const accountCounts = db.prepare(
+    `SELECT
+      COUNT(*) AS totalAccounts,
+      SUM(CASE WHEN active = 1 AND approval_status = 'approved' THEN 1 ELSE 0 END) AS activeAccounts,
+      SUM(CASE WHEN role = 'worker' THEN 1 ELSE 0 END) AS workerAccounts,
+      SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS adminAccounts,
+      SUM(CASE WHEN role = 'superuser' THEN 1 ELSE 0 END) AS superuserAccounts
+     FROM users`,
+  ).get()
+  const metrics = {
+    websiteViews: db.prepare('SELECT COUNT(*) AS count FROM page_views').get().count,
+    logins: db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'auth.login'").get().count,
+    ...accountCounts,
+    onlineAccounts: db.prepare('SELECT COUNT(DISTINCT user_id) AS count FROM sessions WHERE expires_at > ? AND last_seen_at >= ?')
+      .get(Date.now(), Date.now() - ONLINE_ACCOUNT_WINDOW_MS).count,
+    companies: db.prepare('SELECT COUNT(*) AS count FROM companies').get().count,
+    tasks: db.prepare('SELECT COUNT(*) AS count FROM tasks').get().count,
+  }
+  auditDatabaseAction(req, 'database.metrics.viewed', { onlineWindowMinutes: 10 })
+  res.json({ metrics })
+})
+
+app.get('/api/admin/db/tables', (req, res) => {
+  const tables = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  ).all().map(({ name }) => {
+    const table = getAdminDbTable(name)
+    const rowCount = db.prepare(`SELECT COUNT(*) AS count FROM ${quoteIdentifier(name)}`).get().count
+    return { name, rowCount, columns: table.columns }
+  })
+  auditDatabaseAction(req, 'database.tables.listed', { tableCount: tables.length })
+  res.json({ tables })
+})
+
+app.get('/api/admin/db/tables/:tableName', (req, res) => {
+  const table = getAdminDbTable(req.params.tableName)
+  if (!table) return res.status(404).json({ error: 'Table not found.' })
+
+  const limit = req.query.limit === undefined ? 50 : Number(req.query.limit)
+  const offset = req.query.offset === undefined ? 0 : Number(req.query.offset)
+  const search = String(req.query.search || '')
+  const defaultSortColumn = table.primaryKey.find((column) => !isSensitiveDbColumn(column.name))
+    || table.columns.find((column) => !isSensitiveDbColumn(column.name))
+  const sortBy = req.query.sortBy === undefined ? defaultSortColumn?.name : String(req.query.sortBy)
+  const sortDir = String(req.query.sortDir || 'asc').toUpperCase()
+  if (!Number.isInteger(limit) || limit < 1 || limit > DB_PAGE_SIZE_MAX) {
+    return res.status(400).json({ error: `limit must be an integer from 1 to ${DB_PAGE_SIZE_MAX}.` })
+  }
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    return res.status(400).json({ error: 'offset must be a non-negative integer.' })
+  }
+  if (search.length > 200) return res.status(400).json({ error: 'search must be 200 characters or fewer.' })
+  if (!sortBy || !table.columns.some((column) => column.name === sortBy) || isSensitiveDbColumn(sortBy)) {
+    return res.status(400).json({ error: 'sortBy must identify a visible table column.' })
+  }
+  if (!['ASC', 'DESC'].includes(sortDir)) return res.status(400).json({ error: 'sortDir must be asc or desc.' })
+
+  const searchableColumns = table.columns.filter((column) => !isSensitiveDbColumn(column.name))
+  const whereSql = search && searchableColumns.length
+    ? ` WHERE (${searchableColumns.map((column) => `CAST(${quoteIdentifier(column.name)} AS TEXT) LIKE ?`).join(' OR ')})`
+    : search ? ' WHERE 0' : ''
+  const searchValues = search ? searchableColumns.map(() => `%${search}%`) : []
+  const quotedTable = quoteIdentifier(table.name)
+  const total = db.prepare(`SELECT COUNT(*) AS count FROM ${quotedTable}${whereSql}`).get(...searchValues).count
+  const rows = db.prepare(
+    `SELECT * FROM ${quotedTable}${whereSql} ORDER BY ${quoteIdentifier(sortBy)} ${sortDir} LIMIT ? OFFSET ?`,
+  ).all(...searchValues, limit, offset).map((row) => redactDbRow(row, table.columns))
+  auditDatabaseAction(req, 'database.table.rows.viewed', {
+    table: table.name,
+    limit,
+    offset,
+    searchLength: search.length,
+    sortBy,
+    sortDir,
+  })
+  res.json({
+    table: table.name,
+    columns: table.columns,
+    primaryKey: table.primaryKey.map((column) => column.name),
+    rows,
+    total,
+    limit,
+    offset,
+  })
+})
+
+app.post('/api/admin/db/tables/:tableName/rows', (req, res) => {
+  const table = getAdminDbTable(req.params.tableName)
+  if (!table) return res.status(404).json({ error: 'Table not found.' })
+  if (['sessions', 'audit_log'].includes(table.name)) {
+    return res.status(403).json({ error: 'This system table is read-only in Database Inspector.' })
+  }
+  let entries
+  try {
+    entries = normalizeDbRowInput(req.body?.row, table.columns)
+  } catch (error) {
+    return res.status(400).json({ error: error.message })
+  }
+
+  try {
+    const quotedTable = quoteIdentifier(table.name)
+    const insertSql = entries.length
+      ? `INSERT INTO ${quotedTable} (${entries.map(([name]) => quoteIdentifier(name)).join(', ')}) VALUES (${entries.map(() => '?').join(', ')})`
+      : `INSERT INTO ${quotedTable} DEFAULT VALUES`
+    const execute = db.transaction(() => {
+      const result = db.prepare(insertSql).run(...entries.map(([, value]) => value))
+      assertDbAdminSessionIntact(req)
+      auditDatabaseAction(req, 'database.table.row.inserted', {
+        table: table.name,
+        columns: entries.map(([name]) => name),
+      })
+      return result
+    })
+    const result = execute()
+    res.status(201).json({ ok: true, id: result.lastInsertRowid ?? null })
+  } catch (error) {
+    res.status(error instanceof DatabaseAdminError ? error.status : 400).json({ error: error.message })
+  }
+})
+
+app.put('/api/admin/db/tables/:tableName/rows/:id', (req, res) => {
+  const table = getAdminDbTable(req.params.tableName)
+  if (!table) return res.status(404).json({ error: 'Table not found.' })
+  if (['sessions', 'audit_log'].includes(table.name)) {
+    return res.status(403).json({ error: 'This system table is read-only in Database Inspector.' })
+  }
+  if (table.primaryKey.length !== 1) {
+    return res.status(400).json({ error: 'Editing requires a table with a single-column primary key.' })
+  }
+  const primaryKey = table.primaryKey[0]
+  let id
+  let entries
+  try {
+    id = getDbRowId(primaryKey, req.params.id)
+    entries = normalizeDbRowInput(req.body?.row, table.columns)
+  } catch (error) {
+    return res.status(400).json({ error: error.message })
+  }
+  if (!entries.length) return res.status(400).json({ error: 'Provide at least one field to update.' })
+  if (entries.some(([name]) => name === primaryKey.name)) {
+    return res.status(400).json({ error: 'Primary keys cannot be changed in the table editor.' })
+  }
+
+  if (table.name === 'users' && id === req.user.id) {
+    const role = entries.find(([name]) => name === 'role')?.[1]
+    const active = entries.find(([name]) => name === 'active')?.[1]
+    if ((role !== undefined && role !== 'superuser') || (active !== undefined && [0, false, '0'].includes(active))) {
+      return res.status(403).json({ error: 'You cannot demote or deactivate your current superuser account.' })
+    }
+  }
+
+  try {
+    const assignments = entries.map(([name]) => `${quoteIdentifier(name)} = ?`).join(', ')
+    const execute = db.transaction(() => {
+      const result = db.prepare(
+        `UPDATE ${quoteIdentifier(table.name)} SET ${assignments} WHERE ${quoteIdentifier(primaryKey.name)} = ?`,
+      ).run(...entries.map(([, value]) => value), id)
+      if (!result.changes) throw new DatabaseAdminError(404, 'Row not found.')
+      assertDbAdminSessionIntact(req)
+      auditDatabaseAction(req, 'database.table.row.updated', {
+        table: table.name,
+        id,
+        columns: entries.map(([name]) => name),
+      })
+      return result
+    })
+    execute()
+    res.json({ ok: true })
+  } catch (error) {
+    res.status(error instanceof DatabaseAdminError ? error.status : 400).json({ error: error.message })
+  }
+})
+
+app.delete('/api/admin/db/tables/:tableName/rows/:id', (req, res) => {
+  const table = getAdminDbTable(req.params.tableName)
+  if (!table) return res.status(404).json({ error: 'Table not found.' })
+  if (!req.body?.confirmDelete) return res.status(400).json({ error: 'Set confirmDelete to true to delete a row.' })
+  if (['sessions', 'audit_log', 'companies'].includes(table.name)) {
+    return res.status(403).json({ error: 'This table is read-only in Database Inspector.' })
+  }
+  if (table.primaryKey.length !== 1) {
+    return res.status(400).json({ error: 'Deleting requires a table with a single-column primary key.' })
+  }
+  const primaryKey = table.primaryKey[0]
+  let id
+  try {
+    id = getDbRowId(primaryKey, req.params.id)
+  } catch (error) {
+    return res.status(400).json({ error: error.message })
+  }
+  if (table.name === 'users' && id === req.user.id) {
+    return res.status(403).json({ error: 'You cannot delete your current superuser account.' })
+  }
+
+  try {
+    const execute = db.transaction(() => {
+      const result = db.prepare(
+        `DELETE FROM ${quoteIdentifier(table.name)} WHERE ${quoteIdentifier(primaryKey.name)} = ?`,
+      ).run(id)
+      if (!result.changes) throw new DatabaseAdminError(404, 'Row not found.')
+      assertDbAdminSessionIntact(req)
+      auditDatabaseAction(req, 'database.table.row.deleted', { table: table.name, id })
+      return result
+    })
+    execute()
+    res.json({ ok: true })
+  } catch (error) {
+    res.status(error instanceof DatabaseAdminError ? error.status : 400).json({ error: error.message })
+  }
+})
+
+app.post('/api/admin/db/query', (req, res) => {
+  const sql = typeof req.body?.sql === 'string' ? req.body.sql.trim() : ''
+  if (!sql || sql.length > 20_000) {
+    return res.status(400).json({ error: 'SQL is required and must be 20,000 characters or fewer.' })
+  }
+  let type = leadingSqlKeyword(sql)
+  let preparedStatement
+  if (type === 'WITH') {
+    try {
+      preparedStatement = db.prepare(sql)
+      if (!preparedStatement.reader) {
+        return res.status(400).json({ error: 'WITH statements must contain a read-only SELECT.' })
+      }
+      type = 'SELECT'
+    } catch (error) {
+      return res.status(400).json({ error: error.message })
+    }
+  }
+  if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'ALTER'].includes(type)) {
+    return res.status(400).json({ error: 'Only SELECT, INSERT, UPDATE, DELETE, and ALTER statements are supported.' })
+  }
+  if (type !== 'SELECT' && req.body?.confirmWrite !== true) {
+    return res.status(400).json({ error: 'Set confirmWrite to true to run a database write.' })
+  }
+  if (type !== 'SELECT' && /\baudit_log\b/i.test(sql)) {
+    return res.status(403).json({ error: 'The audit log is protected from SQL Console writes.' })
+  }
+
+  const startedAt = performance.now()
+  const sqlHash = crypto.createHash('sha256').update(sql).digest('hex')
+  try {
+    const statement = preparedStatement || db.prepare(sql)
+    if (type === 'SELECT') {
+      if (!statement.reader) throw new DatabaseAdminError(400, 'The SQL statement is not a read-only SELECT.')
+      const { rows, truncated } = collectSqlRows(statement, DB_QUERY_ROW_MAX)
+      const durationMs = Math.round(performance.now() - startedAt)
+      auditDatabaseAction(req, 'database.query.executed', {
+        type,
+        sqlHash,
+        rowCount: rows.length,
+        truncated,
+        durationMs,
+      })
+      return res.json({
+        type,
+        rows,
+        columns: Object.keys(rows[0] || {}),
+        rowCount: rows.length,
+        truncated,
+        durationMs,
+      })
+    }
+    if (statement.reader) {
+      throw new DatabaseAdminError(400, 'Write statements using RETURNING are not supported in SQL Console.')
+    }
+
+    const execute = db.transaction(() => {
+      const result = statement.run()
+      assertDbAdminSessionIntact(req)
+      const durationMs = Math.round(performance.now() - startedAt)
+      auditDatabaseAction(req, 'database.query.write_executed', {
+        type,
+        sqlHash,
+        changes: result.changes,
+        durationMs,
+      })
+      return result
+    })
+    const result = execute()
+    res.json({
+      type,
+      changes: result.changes,
+      lastInsertRowid: result.lastInsertRowid ?? null,
+      durationMs: Math.round(performance.now() - startedAt),
+    })
+  } catch (error) {
+    res.status(error instanceof DatabaseAdminError ? error.status : 400).json({ error: error.message })
+  }
+})
+
+app.get('/api/admin/db/backup', async (req, res) => {
+  const backupPath = path.join(
+    path.dirname(databasePath),
+    `taskit-db-inspector-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.sqlite`,
+  )
+  try {
+    await db.backup(backupPath)
+    auditDatabaseAction(req, 'database.backup.downloaded', { database: path.basename(databasePath) })
+    res.download(backupPath, 'taskit-backup.sqlite', (error) => {
+      fs.unlink(backupPath, (unlinkError) => {
+        if (unlinkError) console.error('Could not remove temporary database backup:', unlinkError.message)
+      })
+      if (error) console.error('Database Inspector backup download failed:', error.message)
+    })
+  } catch (error) {
+    fs.unlink(backupPath, () => {})
+    console.error('Database Inspector backup failed:', error.message)
+    res.status(500).json({ error: 'Could not create database backup.' })
+  }
 })
 
 app.get('/api/backup', requireAuth, requireRole('superuser'), async (req, res) => {
