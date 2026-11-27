@@ -28,6 +28,7 @@ const TASK_STATUSES = [
   'On Hold',
   'Pending Review',
   'Completed',
+  'Cancelled',
 ]
 const TASK_PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
 const PAYMENT_STATES = ['Unpaid', 'Partially Paid', 'Paid', 'Overdue']
@@ -708,7 +709,7 @@ app.put('/api/users/:id/availability', requireAuth, requireRole('superuser', 'ad
 
 app.get('/api/dispatch/workload', requireAuth, (req, res) => {
   const workers = db.prepare("SELECT id, name, skills FROM users WHERE active = 1 AND role IN ('worker', 'admin')").all()
-  const tasks = db.prepare("SELECT id, assigned_to, date, scheduled_start, scheduled_end, estimated_minutes, status FROM tasks WHERE status != 'Completed'").all()
+  const tasks = db.prepare("SELECT id, assigned_to, date, scheduled_start, scheduled_end, estimated_minutes, status FROM tasks WHERE status NOT IN ('Completed', 'Cancelled')").all()
   const workload = workers.map((w) => {
     const mine = tasks.filter((t) => t.assigned_to === w.id)
     return {
@@ -1250,18 +1251,15 @@ app.get('/api/inventory', requireAuth, (req, res) => {
 })
 
 app.post('/api/inventory', requireAuth, (req, res) => {
-  const sku = sanitizeString(req.body?.sku, 50)
   const name = sanitizeString(req.body?.name, 100)
-  const category = sanitizeString(req.body?.category, 50) || 'General'
   const quantity = sanitizeNumber(req.body?.quantity, 0, 0, 100000)
-  const minStock = sanitizeNumber(req.body?.min_stock, 5, 0, 10000)
   const unitCost = sanitizeNumber(req.body?.unit_cost, 0, 0, 100000)
-  const location = sanitizeString(req.body?.location, 100) || 'Warehouse'
+  const purchasedBy = sanitizeString(req.body?.purchased_by, 100)
 
   if (!name) return res.status(400).json({ error: 'Item name required.' })
   const info = db.prepare(
-    'INSERT INTO inventory_items (sku, name, category, quantity, min_stock, unit_cost, location) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(sku, name, category, quantity, minStock, unitCost, location)
+    'INSERT INTO inventory_items (name, quantity, unit_cost, purchased_by) VALUES (?, ?, ?, ?)',
+  ).run(name, quantity, unitCost, purchasedBy)
   res.status(201).json({ item: db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(info.lastInsertRowid) })
 })
 
@@ -1269,9 +1267,10 @@ app.patch('/api/inventory/:id', requireAuth, (req, res) => {
   const quantity = req.body?.quantity !== undefined ? sanitizeNumber(req.body.quantity, 0, 0, 100000) : null
   const minStock = req.body?.min_stock !== undefined ? sanitizeNumber(req.body.min_stock, 0, 0, 10000) : null
   const unitCost = req.body?.unit_cost !== undefined ? sanitizeNumber(req.body.unit_cost, 0, 0, 100000) : null
+  const purchasedBy = req.body?.purchased_by !== undefined ? sanitizeString(req.body.purchased_by, 100) : null
 
-  db.prepare('UPDATE inventory_items SET quantity = COALESCE(?, quantity), min_stock = COALESCE(?, min_stock), unit_cost = COALESCE(?, unit_cost) WHERE id = ?')
-    .run(quantity, minStock, unitCost, Number(req.params.id))
+  db.prepare('UPDATE inventory_items SET quantity = COALESCE(?, quantity), min_stock = COALESCE(?, min_stock), unit_cost = COALESCE(?, unit_cost), purchased_by = COALESCE(?, purchased_by) WHERE id = ?')
+    .run(quantity, minStock, unitCost, purchasedBy, Number(req.params.id))
   res.json({ ok: true })
 })
 
@@ -1279,8 +1278,8 @@ app.patch('/api/inventory/:id', requireAuth, (req, res) => {
 app.get('/api/analytics/dashboard', requireAuth, (req, res) => {
   const today = new Date().toISOString().slice(0, 10)
   const monthPrefix = today.slice(0, 7)
-  const openTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status != 'Completed'").get().c
-  const overdueTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status != 'Completed' AND date < ?").get(today).c
+  const openTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status NOT IN ('Completed', 'Cancelled')").get().c
+  const overdueTasks = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status NOT IN ('Completed', 'Cancelled') AND date < ?").get(today).c
   const todayCompletions = db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status = 'Completed' AND completed_at LIKE ?").get(`${today}%`).c
 
   const isRestrictedWorker = req.user.role === 'worker' && !req.user.can_view_billing

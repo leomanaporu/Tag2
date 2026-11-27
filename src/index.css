@@ -1,12 +1,12 @@
 :root {
-  --bg-primary: #0a0a0c;
-  --bg-surface: #141418;
-  --bg-elevated: #1e1e24;
-  --border-color: #272730;
-  --text-main: #f3f4f6;
-  --text-muted: #9ca3af;
-  --brand-color: #dc2626;
-  --brand-hover: #b91c1c;
+  --bg-primary: #0b0b0b;
+  --bg-surface: #111111;
+  --bg-elevated: #191919;
+  --border-color: #292929;
+  --text-main: #f5f5f5;
+  --text-muted: #888888;
+  --brand-color: #f5f5f5;
+  --brand-hover: #d4d4d4;
   --status-draft: #6b7280;
   --status-unassigned: #eab308;
   --status-scheduled: #3b82f6;
@@ -24,6 +24,8 @@
   --border-color: #e2e8f0;
   --text-main: #0f172a;
   --text-muted: #64748b;
+  --brand-color: #dc2626;
+  --brand-hover: #b91c1c;
 }
 
 [data-theme="high-contrast"] {
@@ -33,6 +35,8 @@
   --border-color: #ffffff;
   --text-main: #ffffff;
   --text-muted: #d4d4d4;
+  --brand-color: #ffffff;
+  --brand-hover: #d4d4d4;
 }
 
 * { box-sizing: border-box; }
@@ -64,8 +68,10 @@ button, input, select, textarea {
 .btn-primary {
   background: var(--brand-color);
   border-color: var(--brand-color);
-  color: #fff;
+  color: #111;
 }
+[data-theme="light"] .btn-primary,
+[data-theme="high-contrast"] .btn-primary { color: #fff; }
 .btn-sm { padding: 4px 8px; font-size: 0.85rem; }
 .badge {
   padding: 3px 8px;
@@ -93,6 +99,32 @@ button, input, select, textarea {
 .status-on-hold { background: #7c2d12; color: #fed7aa; }
 .status-pending-review { background: #831843; color: #fbcfe8; }
 .status-completed { background: #064e3b; color: #a7f3d0; }
+.status-cancelled { background: #374151; color: #d1d5db; }
+
+[data-theme="dark"] .badge-urgent,
+[data-theme="dark"] .badge-high,
+[data-theme="dark"] .badge-normal,
+[data-theme="dark"] .badge-low {
+  background: #202020;
+  color: #d4d4d4;
+  border-color: #444;
+}
+
+[data-theme="dark"] .status-draft,
+[data-theme="dark"] .status-unassigned,
+[data-theme="dark"] .status-scheduled,
+[data-theme="dark"] .status-en-route,
+[data-theme="dark"] .status-in-progress,
+[data-theme="dark"] .status-on-hold,
+[data-theme="dark"] .status-pending-review,
+[data-theme="dark"] .status-completed {
+  background: #202020;
+  color: #e5e5e5;
+}
+[data-theme="dark"] .status-cancelled {
+  background: #202020;
+  color: #e5e5e5;
+}
 
 .table-container {
   width: 100%;

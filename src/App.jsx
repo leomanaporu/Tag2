@@ -450,7 +450,7 @@ export default function App() {
 
       {/* Main Tabs Navigation */}
       <nav style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border-color)', padding: '0 24px', display: 'flex', gap: 16 }}>
-        {['dashboard', 'tasks', 'dispatch', 'crm', 'inventory', 'quotes', 'team', 'settings'].map((tab) => (
+        {['dashboard', 'tasks', 'inventory', 'team', 'settings', 'reports', 'help'].map((tab) => (
           <button
             key={tab}
             onClick={() => { setActiveTab(tab); setSelectedTask(null) }}
@@ -463,9 +463,10 @@ export default function App() {
               fontWeight: activeTab === tab ? 600 : 400,
               cursor: 'pointer',
               textTransform: 'capitalize',
+              marginLeft: tab === 'reports' ? 'auto' : 0,
             }}
           >
-            {tab}
+            {tab === 'inventory' ? 'Expenses' : tab === 'reports' ? 'Reports' : tab === 'help' ? 'Help' : tab}
           </button>
         ))}
       </nav>
@@ -588,27 +589,12 @@ export default function App() {
           />
         )}
 
-        {/* TAB 3: DISPATCH & SCHEDULE */}
-        {activeTab === 'dispatch' && (
-          <DispatchView tasks={tasks} users={users} onOpenTask={openTaskDetail} />
-        )}
-
-        {/* TAB 4: CRM */}
-        {activeTab === 'crm' && (
-          <CrmView customers={customers} onRefresh={refreshData} onNewCustomer={() => setShowNewCustomerModal(true)} />
-        )}
-
-        {/* TAB 5: INVENTORY */}
+        {/* TAB 3: EQUIPMENT EXPENSES */}
         {activeTab === 'inventory' && (
           <InventoryView items={inventory} onRefresh={refreshData} onNewItem={() => setShowNewInventoryModal(true)} />
         )}
 
-        {/* TAB 6: QUOTES */}
-        {activeTab === 'quotes' && (
-          <QuotesView quotes={quotes} customers={customers} onRefresh={refreshData} onNewQuote={() => setShowNewQuoteModal(true)} />
-        )}
-
-        {/* TAB 7: TEAM */}
+        {/* TAB 4: TEAM */}
         {activeTab === 'team' && (
           <TeamView
             users={users}
@@ -620,7 +606,7 @@ export default function App() {
           />
         )}
 
-        {/* TAB 8: SETTINGS & OPERATIONS */}
+        {/* TAB 5: SETTINGS & OPERATIONS */}
         {activeTab === 'settings' && (
           <SettingsView
             currentUser={currentUser}
@@ -631,6 +617,16 @@ export default function App() {
             onCompanySerialChange={setGeneratedCompanySerial}
           />
         )}
+
+        {activeTab === 'reports' && (
+          <ReportsView
+            kpis={kpis}
+            productivity={productivity}
+            canExport={['superuser', 'admin'].includes(currentUser.role)}
+          />
+        )}
+
+        {activeTab === 'help' && <HelpView />}
       </main>
 
       {/* Global Search Modal (Ctrl+K) */}
@@ -730,6 +726,92 @@ export default function App() {
 
 // --- SUBVIEWS & COMPONENTS ---
 
+function ReportsView({ kpis, productivity, canExport }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <h2>Reports</h2>
+      {kpis ? (
+        <div className="grid-cols-4">
+          <div className="card">
+            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Active Open Jobs</div>
+            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.openTasks}</div>
+          </div>
+          <div className="card">
+            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Overdue Tasks</div>
+            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.overdueTasks}</div>
+          </div>
+          <div className="card">
+            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Today Completions</div>
+            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>{kpis.todayCompletions}</div>
+          </div>
+          <div className="card">
+            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Month Revenue</div>
+            <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 4 }}>${Number(kpis.monthlyRevenue).toFixed(2)}</div>
+          </div>
+        </div>
+      ) : (
+        <p style={{ color: 'var(--text-muted)' }}>Loading report data...</p>
+      )}
+
+      <div className="card">
+        <h3>Worker Productivity</h3>
+        <div className="table-container" style={{ marginTop: 12 }}>
+          <table>
+            <thead>
+              <tr><th>Worker</th><th>Total Assigned</th><th>Completed</th><th>Estimated Hours</th></tr>
+            </thead>
+            <tbody>
+              {productivity.map((worker) => (
+                <tr key={worker.id}>
+                  <td><strong>{worker.name}</strong></td>
+                  <td>{worker.total_tasks}</td>
+                  <td>{worker.completed_tasks}</td>
+                  <td>{(worker.estimated_minutes / 60).toFixed(1)} hrs</td>
+                </tr>
+              ))}
+              {productivity.length === 0 && <tr><td colSpan="4">No productivity data available.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {canExport && (
+        <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+          <a href="/api/export/tasks" className="btn btn-sm" download>Export Tasks (CSV)</a>
+          <a href="/api/export/customers" className="btn btn-sm" download>Export Customers (CSV)</a>
+          <a href="/api/export/time_logs" className="btn btn-sm" download>Export Time Logs (CSV)</a>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function HelpView() {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <h2>Help</h2>
+      <div className="grid-cols-4">
+        <div className="card">
+          <h3>Manage jobs</h3>
+          <p>Create and track work orders from <strong>Tasks</strong>. Open a job to update its status, checklist, time, and work details.</p>
+        </div>
+        <div className="card">
+          <h3>Track equipment expenses</h3>
+          <p>Use <strong>Expenses</strong> to add equipment purchases and see quantities and cost totals.</p>
+        </div>
+        <div className="card">
+          <h3>Manage your team</h3>
+          <p>Use <strong>Team</strong> to manage team members and review account requests, based on your permissions.</p>
+        </div>
+        <div className="card">
+          <h3>Search quickly</h3>
+          <p>Press <strong>Ctrl+K</strong> or <strong>⌘K</strong> to search tasks, customers, addresses, and workers.</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
   const [newChecklist, setNewChecklist] = useState('')
   const [activeTimer, setActiveTimer] = useState(task.time_logs?.find((l) => !l.ended_at))
@@ -749,6 +831,12 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
     const d = await res.json()
     if (!res.ok) alert(d.error || 'Failed to update')
     else onRefresh()
+  }
+
+  const cancelJob = () => {
+    if (window.confirm(`Cancel job #${task.id} for ${task.customer}?`)) {
+      updateStatus('Cancelled')
+    }
   }
 
   // SOP Checklist
@@ -873,6 +961,9 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
               {st}
             </button>
           ))}
+          {!['Completed', 'Cancelled'].includes(task.status) && (
+            <button className="btn btn-sm" onClick={cancelJob}>Cancel Job</button>
+          )}
         </div>
       </div>
 
@@ -1109,31 +1200,41 @@ function InventoryView({ items, onRefresh, onNewItem }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2>Van & Warehouse Inventory</h2>
-        <button className="btn btn-primary" onClick={onNewItem}>+ New Part / Item</button>
+        <h2>Equipment Expenses</h2>
+        <button className="btn btn-primary" onClick={onNewItem}>+ Add Equipment Expense</button>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(180px, 1fr))', gap: 12 }}>
+        <div className="card" style={{ margin: 0 }}>
+          <small style={{ color: 'var(--text-muted)' }}>Total Pieces</small>
+          <h3 style={{ margin: '4px 0 0' }}>{items.reduce((sum, item) => sum + Number(item.quantity || 0), 0)}</h3>
+        </div>
+        <div className="card" style={{ margin: 0 }}>
+          <small style={{ color: 'var(--text-muted)' }}>Total Cost</small>
+          <h3 style={{ margin: '4px 0 0' }}>${items.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_cost || 0), 0).toFixed(2)}</h3>
+        </div>
       </div>
       <div className="table-container">
         <table>
           <thead>
             <tr>
-              <th>SKU</th>
-              <th>Item Name</th>
-              <th>Location</th>
-              <th>Stock Qty</th>
-              <th>Min Stock</th>
-              <th>Unit Cost</th>
-              <th>Quick Adjust</th>
+              <th>Equipment Name</th>
+              <th>Cost Each</th>
+              <th>Personnel Who Purchased</th>
+              <th>Quantity</th>
+              <th>Total Pieces</th>
+              <th>Total Cost</th>
+              <th>Adjust</th>
             </tr>
           </thead>
           <tbody>
             {items.map((i) => (
-              <tr key={i.id} style={{ background: i.quantity <= i.min_stock ? 'rgba(239, 68, 68, 0.1)' : 'transparent' }}>
-                <td>{i.sku || '-'}</td>
-                <td><strong>{i.name}</strong> {i.quantity <= i.min_stock && <span className="badge badge-urgent">Low Stock</span>}</td>
-                <td>{i.location}</td>
-                <td>{i.quantity}</td>
-                <td>{i.min_stock}</td>
+              <tr key={i.id}>
+                <td><strong>{i.name}</strong></td>
                 <td>${Number(i.unit_cost).toFixed(2)}</td>
+                <td>{i.purchased_by || '-'}</td>
+                <td>{i.quantity}</td>
+                <td>{i.quantity}</td>
+                <td>${(Number(i.quantity) * Number(i.unit_cost)).toFixed(2)}</td>
                 <td style={{ display: 'flex', gap: 4 }}>
                   <button className="btn btn-sm" onClick={() => updateStock(i.id, Math.max(0, i.quantity - 1))}>-1</button>
                   <button className="btn btn-sm" onClick={() => updateStock(i.id, i.quantity + 1)}>+1</button>
@@ -1572,17 +1673,16 @@ function NewCustomerModal({ onClose, onCreated }) {
 
 function NewInventoryModal({ onClose, onCreated }) {
   const [name, setName] = useState('')
-  const [sku, setSku] = useState('')
-  const [quantity, setQuantity] = useState(10)
-  const [minStock, setMinStock] = useState(5)
-  const [unitCost, setUnitCost] = useState(25)
+  const [quantity, setQuantity] = useState(1)
+  const [unitCost, setUnitCost] = useState(0)
+  const [purchasedBy, setPurchasedBy] = useState('')
 
   const submit = async (e) => {
     e.preventDefault()
     await fetch('/api/inventory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, sku, quantity, min_stock: minStock, unit_cost: unitCost }),
+      body: JSON.stringify({ name, quantity, unit_cost: unitCost, purchased_by: purchasedBy }),
     })
     onCreated()
   }
@@ -1590,13 +1690,20 @@ function NewInventoryModal({ onClose, onCreated }) {
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>Add Inventory Part</h3>
+        <h3>Add Equipment Expense</h3>
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-          <input type="text" required placeholder="Part / Material Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="text" placeholder="SKU / Part Number" value={sku} onChange={(e) => setSku(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required placeholder="Initial Quantity" value={quantity} onChange={(e) => setQuantity(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required placeholder="Low Stock Alert Threshold" value={minStock} onChange={(e) => setMinStock(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required placeholder="Unit Cost ($)" value={unitCost} onChange={(e) => setUnitCost(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <input type="text" required placeholder="Equipment Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <input type="number" required min="0" step="0.01" placeholder="Cost Each ($)" value={unitCost} onChange={(e) => setUnitCost(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <input type="text" required placeholder="Personnel Who Purchased" value={purchasedBy} onChange={(e) => setPurchasedBy(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <input type="number" required min="1" placeholder="Quantity" value={quantity} onChange={(e) => setQuantity(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
+            <span>Total Pieces</span>
+            <strong>{quantity}</strong>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
+            <span>Total Cost</span>
+            <strong>${(quantity * unitCost).toFixed(2)}</strong>
+          </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
             <button type="button" className="btn" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary">Save Item</button>

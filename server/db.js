@@ -282,6 +282,8 @@ export const initDb = () => {
   addColumnIfMissing('users', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'")
   addColumnIfMissing('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0')
 
+  addColumnIfMissing('inventory_items', 'purchased_by', "TEXT NOT NULL DEFAULT ''")
+
   addColumnIfMissing('sessions', 'device_info', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing('sessions', 'ip_address', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing('sessions', 'created_at', "TEXT NOT NULL DEFAULT ''")
