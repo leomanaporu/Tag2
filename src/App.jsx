@@ -367,15 +367,15 @@ export default function App() {
           {/* Brand */}
           <div style={{ textAlign: 'center', marginBottom: 32 }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 48, height: 48, background: 'var(--brand-soft)', borderRadius: 12, marginBottom: 16 }}>
-              <span style={{ fontSize: '1.5rem' }}>⚡</span>
+              
             </div>
             <h1 style={{ color: 'var(--brand-color)', margin: '0 0 6px', fontSize: '1.75rem', letterSpacing: '-0.03em' }}>TaskIT</h1>
             <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '0.9rem' }}>Field Service &amp; Operations</p>
           </div>
 
           {/* Alerts */}
-          {authError  && <div className="alert alert-error"  style={{ marginBottom: 20 }}>⚠ {authError}</div>}
-          {authNotice && <div className="alert alert-success" style={{ marginBottom: 20 }} role="status">✓ {authNotice}</div>}
+          {authError  && <div className="alert alert-error"  style={{ marginBottom: 20 }}>{authError}</div>}
+          {authNotice && <div className="alert alert-success" style={{ marginBottom: 20 }} role="status">{authNotice}</div>}
 
           <h2 style={{ margin: '0 0 20px', fontSize: '1.1rem' }}>
             {authMode === 'register' ? 'Request a worker account' : authMode === 'forgot' ? 'Reset your password' : 'Sign in to your account'}
@@ -445,11 +445,11 @@ export default function App() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
         <form className="card" onSubmit={handlePasswordChange} style={{ maxWidth: 420, width: '100%', padding: '40px 36px', display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ textAlign: 'center', marginBottom: 8 }}>
-            <div style={{ fontSize: '2rem', marginBottom: 8 }}>🔐</div>
+            
             <h2 style={{ margin: '0 0 6px' }}>Choose a new password</h2>
             <p style={{ margin: 0, fontSize: '0.9rem' }}>Your administrator issued a temporary password. Replace it to continue.</p>
           </div>
-          {passwordChangeError && <div className="alert alert-error" role="alert">⚠ {passwordChangeError}</div>}
+          {passwordChangeError && <div className="alert alert-error" role="alert">{passwordChangeError}</div>}
           <div className="form-group">
             <label>Temporary password</label>
             <input type="password" autoComplete="current-password" placeholder="Enter temporary password" minLength="12" required value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} />
@@ -474,11 +474,11 @@ export default function App() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
         <form className="card" onSubmit={handleSuperuserReauth} style={{ maxWidth: 400, width: '100%', padding: '40px 36px', display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ textAlign: 'center', marginBottom: 8 }}>
-            <div style={{ fontSize: '2rem', marginBottom: 8 }}>🛡️</div>
+            
             <h2 style={{ margin: '0 0 6px' }}>Superuser access</h2>
             <p style={{ margin: 0, fontSize: '0.9rem' }}>Enter the entrance password to open superuser controls.</p>
           </div>
-          {authError && <div className="alert alert-error" role="alert">⚠ {authError}</div>}
+          {authError && <div className="alert alert-error" role="alert">{authError}</div>}
           <div className="form-group">
             <label>Entrance password</label>
             <input type="password" autoComplete="current-password" placeholder="••••••••" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
@@ -540,7 +540,7 @@ export default function App() {
               minWidth: 200,
             }}
           >
-            <span>🔍</span>
+            <span>Search</span>
             <span style={{ flex: 1 }}>Search…</span>
             <kbd style={{ fontSize: '0.72rem', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 4, padding: '1px 5px', color: 'var(--text-subtle)' }}>⌘K</kbd>
           </button>
@@ -575,9 +575,9 @@ export default function App() {
             padding: '5px 8px', borderRadius: 7, fontSize: '0.82rem',
             background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
           }}>
-            <option value="dark">🌙 Dark</option>
-            <option value="light">☀️ Light</option>
-            <option value="high-contrast">⚡ Contrast</option>
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="high-contrast">Contrast</option>
           </select>
 
           {/* User chip */}
@@ -721,9 +721,9 @@ export default function App() {
             </div>
 
             <div className="card" style={{ display: 'flex', gap: 12 }}>
-              <a href="/api/export/tasks" className="btn btn-sm" download>📥 Export Tasks (CSV)</a>
-              <a href="/api/export/customers" className="btn btn-sm" download>📥 Export Customers (CSV)</a>
-              <a href="/api/export/time_logs" className="btn btn-sm" download>📥 Export Time Logs (CSV)</a>
+              <a href="/api/export/tasks" className="btn btn-sm" download>Export Tasks (CSV)</a>
+              <a href="/api/export/customers" className="btn btn-sm" download>Export Customers (CSV)</a>
+              <a href="/api/export/time_logs" className="btn btn-sm" download>Export Time Logs (CSV)</a>
             </div>
           </div>
         )}
@@ -1209,7 +1209,7 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
         <button className="btn" onClick={onBack}>← Back to Task List</button>
         <div style={{ display: 'flex', gap: 8 }}>
           <a href={`/api/tasks/${task.id}/invoice`} target="_blank" rel="noreferrer" className="btn btn-sm">🖨️ Print Work Order / Invoice</a>
-          <button className="btn btn-sm" onClick={captureGps}>📍 GPS Check-In</button>
+          <button className="btn btn-sm" onClick={captureGps}>GPS Check-In</button>
         </div>
       </div>
 
@@ -1320,13 +1320,13 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
           <h3>Job Proof Photos & Receipts</h3>
           <div style={{ display: 'flex', gap: 10, margin: '12px 0' }}>
             <label className="btn btn-sm">
-              📷 Before Photo <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => handlePhotoUpload(e, 'before')} />
+              Before Photo <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => handlePhotoUpload(e, 'before')} />
             </label>
             <label className="btn btn-sm">
-              📷 After Photo <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => handlePhotoUpload(e, 'after')} />
+              After Photo <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => handlePhotoUpload(e, 'after')} />
             </label>
             <label className="btn btn-sm">
-              🧾 Receipt <input type="file" accept="image/*" hidden onChange={(e) => handlePhotoUpload(e, 'receipt')} />
+              Receipt <input type="file" accept="image/*" hidden onChange={(e) => handlePhotoUpload(e, 'receipt')} />
             </label>
           </div>
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 8 }}>
@@ -2443,7 +2443,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
       <div className="card">
         <h3>Two-Factor Authentication (TOTP)</h3>
         {currentUser.totp_enabled ? (
-          <p style={{ color: '#10b981' }}>✅ 2FA is active on your account.</p>
+          <p style={{ color: '#10b981' }}>2FA is active on your account.</p>
         ) : totpSetup ? (
           <div style={{ marginTop: 8 }}>
             <p>Secret: <code>{totpSetup.secret}</code></p>
