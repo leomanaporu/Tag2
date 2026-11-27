@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useCallback, useState, useEffect, useRef } from 'react'
 
 const STATUSES = ['Draft', 'Unassigned', 'Scheduled', 'En Route', 'In Progress', 'On Hold', 'Pending Review', 'Completed']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
@@ -16,6 +16,8 @@ export default function App() {
   const [inventory, setInventory] = useState([])
   const [quotes, setQuotes] = useState([])
   const [users, setUsers] = useState([])
+  const [workerRequests, setWorkerRequests] = useState([])
+  const [passwordRequests, setPasswordRequests] = useState([])
   const [notifications, setNotifications] = useState([])
   const [kpis, setKpis] = useState(null)
   const [productivity, setProductivity] = useState([])
@@ -39,6 +41,16 @@ export default function App() {
   const [authTotp, setAuthTotp] = useState('')
   const [needsTotp, setNeedsTotp] = useState(false)
   const [authError, setAuthError] = useState('')
+  const [authNotice, setAuthNotice] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [registrationName, setRegistrationName] = useState('')
+  const [companySerial, setCompanySerial] = useState('')
+  const [superuserVerified, setSuperuserVerified] = useState(false)
+  const [reauthPassword, setReauthPassword] = useState('')
+  const [passwordChangeForm, setPasswordChangeForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
+  const [passwordChangeError, setPasswordChangeError] = useState('')
+  const [generatedCompanySerial, setGeneratedCompanySerial] = useState('')
 
   // Offline banner
   const [isOnline, setIsOnline] = useState(navigator.onLine)
@@ -79,14 +91,16 @@ export default function App() {
         if (data?.user) {
           setCurrentUser(data.user)
           setSettings(data.settings || {})
+          setSuperuserVerified(data.user.role !== 'superuser' || !data.superuserReauthRequired)
         }
       })
       .catch(() => {})
   }, [])
 
   // Fetch main entities whenever user changes or tab changes
-  const refreshData = () => {
+  const refreshData = useCallback(() => {
     if (!currentUser) return
+    if (currentUser.must_change_password || (currentUser.role === 'superuser' && !superuserVerified)) return
     fetch('/api/tasks').then((r) => r.json()).then((d) => setTasks(d.tasks || []))
     fetch('/api/customers').then((r) => r.json()).then((d) => setCustomers(d.customers || []))
     fetch('/api/inventory').then((r) => r.json()).then((d) => setInventory(d.items || []))
@@ -100,11 +114,15 @@ export default function App() {
     if (['superuser', 'admin'].includes(currentUser.role)) {
       fetch('/api/audit-log').then((r) => r.json()).then((d) => setAuditLogs(d.logs || []))
     }
-  }
+    if (currentUser.role === 'admin') {
+      fetch('/api/admin/worker-requests').then((r) => r.json()).then((d) => setWorkerRequests(d.requests || []))
+      fetch('/api/admin/password-reset-requests').then((r) => r.json()).then((d) => setPasswordRequests(d.requests || []))
+    }
+  }, [currentUser, superuserVerified])
 
   useEffect(() => {
     refreshData()
-  }, [currentUser])
+  }, [refreshData])
 
   // Instant Search Handler
   useEffect(() => {
@@ -123,6 +141,8 @@ export default function App() {
   const handleLogin = async (e) => {
     e.preventDefault()
     setAuthError('')
+    setAuthNotice('')
+    setAuthBusy(true)
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
@@ -137,9 +157,111 @@ export default function App() {
       }
       setCurrentUser(data.user)
       setSettings(data.settings || {})
+      setSuperuserVerified(data.user.role !== 'superuser')
       setNeedsTotp(false)
+      setAuthEmail('')
+      setAuthPassword('')
+      setAuthTotp('')
     } catch (err) {
       setAuthError(err.message)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handleRegistration = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    setAuthBusy(true)
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: registrationName,
+          email: authEmail,
+          password: authPassword,
+          companySerial,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Registration failed.')
+      setAuthNotice(data.message)
+      setAuthPassword('')
+      setCompanySerial('')
+      setRegistrationName('')
+      setAuthMode('login')
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handlePasswordResetRequest = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    setAuthBusy(true)
+    try {
+      const res = await fetch('/api/auth/password-reset-request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authEmail }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Could not submit the request.')
+      setAuthNotice(data.message)
+      setAuthMode('login')
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handleSuperuserReauth = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthBusy(true)
+    try {
+      const res = await fetch('/api/auth/reauth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: reauthPassword }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Password confirmation failed.')
+      setSuperuserVerified(true)
+      setReauthPassword('')
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handlePasswordChange = async (event) => {
+    event.preventDefault()
+    setPasswordChangeError('')
+    if (passwordChangeForm.newPassword !== passwordChangeForm.confirmPassword) {
+      setPasswordChangeError('The new passwords do not match.')
+      return
+    }
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(passwordChangeForm),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Could not change the password.')
+      setCurrentUser((current) => ({ ...current, must_change_password: false }))
+      setPasswordChangeForm({ currentPassword: '', newPassword: '', confirmPassword: '' })
+      setSuperuserVerified(currentUser.role !== 'superuser')
+    } catch (error) {
+      setPasswordChangeError(error.message)
     }
   }
 
@@ -147,6 +269,12 @@ export default function App() {
     await fetch('/api/auth/logout', { method: 'POST' })
     setCurrentUser(null)
     setSelectedTask(null)
+    setSuperuserVerified(false)
+    setAuthMode('login')
+    setWorkerRequests([])
+    setPasswordRequests([])
+    setGeneratedCompanySerial('')
+    setReauthPassword('')
   }
 
   const openTaskDetail = async (id) => {
@@ -159,6 +287,11 @@ export default function App() {
 
   // --- RENDER LOGIN IF NOT LOGGED IN ---
   if (!currentUser) {
+    const authSubmit = authMode === 'register'
+      ? handleRegistration
+      : authMode === 'forgot'
+        ? handlePasswordResetRequest
+        : handleLogin
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 20 }}>
         <div className="card" style={{ maxWidth: 420, width: '100%', padding: 32 }}>
@@ -167,7 +300,17 @@ export default function App() {
             <p style={{ color: 'var(--text-muted)' }}>Field Service & Operations</p>
           </div>
           {authError && <div style={{ color: '#ef4444', marginBottom: 16, fontSize: '0.9rem' }}>{authError}</div>}
-          <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {authNotice && <div style={{ color: '#10b981', marginBottom: 16, fontSize: '0.9rem' }} role="status">{authNotice}</div>}
+          <h2 style={{ margin: '0 0 16px' }}>
+            {authMode === 'register' ? 'Request a worker account' : authMode === 'forgot' ? 'Forgot password' : 'Sign in'}
+          </h2>
+          <form onSubmit={authSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {authMode === 'register' && (
+              <div>
+                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Full name</label>
+                <input type="text" required minLength="2" maxLength="100" value={registrationName} onChange={(event) => setRegistrationName(event.target.value)} style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }} />
+              </div>
+            )}
             <div>
               <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Email Address</label>
               <input
@@ -175,20 +318,31 @@ export default function App() {
                 required
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
+                autoComplete="username"
                 style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }}
               />
             </div>
-            <div>
-              <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Password</label>
-              <input
-                type="password"
-                required
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }}
-              />
-            </div>
-            {needsTotp && (
+            {authMode !== 'forgot' && (
+              <div>
+                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={authMode === 'register' ? 12 : undefined}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                  style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }}
+                />
+              </div>
+            )}
+            {authMode === 'register' && (
+              <div>
+                <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Input Company Serial</label>
+                <input type="text" required value={companySerial} onChange={(event) => setCompanySerial(event.target.value)} autoComplete="off" style={{ width: '100%', padding: 10, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, marginTop: 4 }} />
+              </div>
+            )}
+            {needsTotp && authMode === 'login' && (
               <div>
                 <label style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>2FA / Authenticator Code</label>
                 <input
@@ -200,11 +354,53 @@ export default function App() {
                 />
               </div>
             )}
-            <button type="submit" className="btn btn-primary" style={{ justifyContent: 'center', marginTop: 8 }}>
-              {needsTotp ? 'Verify 2FA' : 'Sign In'}
+            <button type="submit" disabled={authBusy} className="btn btn-primary" style={{ justifyContent: 'center', marginTop: 8 }}>
+              {authBusy ? 'Please wait…' : authMode === 'register' ? 'Request account' : authMode === 'forgot' ? 'Request password help' : needsTotp ? 'Verify 2FA' : 'Sign In'}
             </button>
           </form>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginTop: 16, fontSize: '0.85rem' }}>
+            {authMode !== 'login'
+              ? <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>Back to sign in</button>
+              : <>
+                  <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('register'); setAuthError(''); setAuthNotice('') }}>Create worker account</button>
+                  <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthNotice('') }}>Forgot password?</button>
+                </>}
+          </div>
+          {authMode === 'register' && <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: 0 }}>A company admin must approve worker registrations before sign-in.</p>}
+          {authMode === 'forgot' && <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginBottom: 0 }}>An admin can review worker/admin requests and issue a temporary password. Superuser recovery is owner-only.</p>}
         </div>
+      </div>
+    )
+  }
+
+  if (currentUser.must_change_password) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 20 }}>
+        <form className="card" onSubmit={handlePasswordChange} style={{ maxWidth: 420, width: '100%', padding: 32, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <h2 style={{ margin: 0 }}>Choose a new password</h2>
+          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Your administrator issued a temporary password. Replace it to continue.</p>
+          {passwordChangeError && <div style={{ color: '#ef4444' }} role="alert">{passwordChangeError}</div>}
+          <input type="password" autoComplete="current-password" placeholder="Temporary password" minLength="12" required value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} />
+          <input type="password" autoComplete="new-password" placeholder="New password (at least 12 characters)" minLength="12" required value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} />
+          <input type="password" autoComplete="new-password" placeholder="Confirm new password" minLength="12" required value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} />
+          <button type="submit" className="btn btn-primary">Change password</button>
+          <button type="button" className="btn" onClick={handleLogout}>Log out</button>
+        </form>
+      </div>
+    )
+  }
+
+  if (currentUser.role === 'superuser' && !superuserVerified) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 20 }}>
+        <form className="card" onSubmit={handleSuperuserReauth} style={{ maxWidth: 420, width: '100%', padding: 32, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <h2 style={{ margin: 0 }}>Confirm superuser access</h2>
+          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Enter the superuser entrance password before opening superuser controls.</p>
+          {authError && <div style={{ color: '#ef4444' }} role="alert">{authError}</div>}
+          <input type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
+          <button type="submit" disabled={authBusy} className="btn btn-primary">{authBusy ? 'Please wait…' : 'Continue'}</button>
+          <button type="button" className="btn" onClick={handleLogout}>Log out</button>
+        </form>
       </div>
     )
   }
@@ -414,12 +610,26 @@ export default function App() {
 
         {/* TAB 7: TEAM */}
         {activeTab === 'team' && (
-          <TeamView users={users} currentUser={currentUser} onRefresh={refreshData} onNewUser={() => setShowNewUserModal(true)} />
+          <TeamView
+            users={users}
+            currentUser={currentUser}
+            workerRequests={workerRequests}
+            passwordRequests={passwordRequests}
+            onRefresh={refreshData}
+            onNewUser={() => setShowNewUserModal(true)}
+          />
         )}
 
         {/* TAB 8: SETTINGS & OPERATIONS */}
         {activeTab === 'settings' && (
-          <SettingsView currentUser={currentUser} settings={settings} auditLogs={auditLogs} onRefresh={refreshData} />
+          <SettingsView
+            currentUser={currentUser}
+            settings={settings}
+            auditLogs={auditLogs}
+            onRefresh={refreshData}
+            companySerial={generatedCompanySerial}
+            onCompanySerialChange={setGeneratedCompanySerial}
+          />
         )}
       </main>
 
@@ -509,6 +719,7 @@ export default function App() {
       {/* New User Modal */}
       {showNewUserModal && (
         <NewUserModal
+          currentUser={currentUser}
           onClose={() => setShowNewUserModal(false)}
           onCreated={() => { setShowNewUserModal(false); refreshData() }}
         />
@@ -985,20 +1196,45 @@ function QuotesView({ quotes, customers, onRefresh, onNewQuote }) {
   )
 }
 
-function TeamView({ users, currentUser, onRefresh, onNewUser }) {
+function TeamView({ users, currentUser, workerRequests, passwordRequests, onRefresh, onNewUser }) {
+  const [teamError, setTeamError] = useState('')
+
   const toggleActive = async (user) => {
-    await fetch(`/api/users/${user.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ active: !user.active }),
-    })
-    onRefresh()
+    try {
+      const response = await fetch(`/api/users/${user.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: !user.active }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not update account.')
+      onRefresh()
+    } catch (error) {
+      setTeamError(error.message)
+    }
   }
 
-  const generateReset = async (id) => {
-    const res = await fetch(`/api/users/${id}/reset-token`, { method: 'POST' })
-    const d = await res.json()
-    alert(`Reset Token (valid 24h): ${d.resetToken}`)
+  const issueTemporaryPassword = async (url) => {
+    try {
+      const response = await fetch(url, { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not issue a temporary password.')
+      window.alert(`Temporary password (shown once): ${data.temporaryPassword}\nShare it privately. The worker must change it at sign-in.`)
+      onRefresh()
+    } catch (error) {
+      setTeamError(error.message)
+    }
+  }
+
+  const reviewWorkerRequest = async (id, decision) => {
+    try {
+      const response = await fetch(`/api/admin/worker-requests/${id}/${decision}`, { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not update worker request.')
+      onRefresh()
+    } catch (error) {
+      setTeamError(error.message)
+    }
   }
 
   return (
@@ -1009,6 +1245,42 @@ function TeamView({ users, currentUser, onRefresh, onNewUser }) {
           <button className="btn btn-primary" onClick={onNewUser}>+ Add User</button>
         )}
       </div>
+      {teamError && <p role="alert" style={{ color: '#ef4444' }}>{teamError}</p>}
+      {currentUser.role === 'admin' && (
+        <>
+          <div className="card">
+            <h3>Worker registration requests</h3>
+            {workerRequests.length === 0
+              ? <p style={{ color: 'var(--text-muted)' }}>No pending worker registrations.</p>
+              : <div className="table-container"><table>
+                  <thead><tr><th>Name</th><th>Email</th><th>Requested</th><th>Decision</th></tr></thead>
+                  <tbody>{workerRequests.map((request) => (
+                    <tr key={request.id}>
+                      <td>{request.name}</td><td>{request.email}</td><td>{request.created_at}</td>
+                      <td style={{ display: 'flex', gap: 6 }}>
+                        <button className="btn btn-sm btn-primary" onClick={() => reviewWorkerRequest(request.id, 'approve')}>Approve</button>
+                        <button className="btn btn-sm" onClick={() => reviewWorkerRequest(request.id, 'reject')}>Reject</button>
+                      </td>
+                    </tr>
+                  ))}</tbody>
+                </table></div>}
+          </div>
+          <div className="card">
+            <h3>Password recovery requests</h3>
+            {passwordRequests.length === 0
+              ? <p style={{ color: 'var(--text-muted)' }}>No pending password recovery requests.</p>
+              : <div className="table-container"><table>
+                  <thead><tr><th>Name</th><th>Email</th><th>Requested</th><th>Action</th></tr></thead>
+                  <tbody>{passwordRequests.map((request) => (
+                    <tr key={request.id}>
+                      <td>{request.name}</td><td>{request.email}</td><td>{request.created_at}</td>
+                      <td><button className="btn btn-sm btn-primary" onClick={() => issueTemporaryPassword(`/api/admin/password-reset-requests/${request.id}/issue`)}>Issue temporary password</button></td>
+                    </tr>
+                  ))}</tbody>
+                </table></div>}
+          </div>
+        </>
+      )}
       <div className="table-container">
         <table>
           <thead>
@@ -1030,7 +1302,7 @@ function TeamView({ users, currentUser, onRefresh, onNewUser }) {
                 <td>{u.skills?.join(', ') || '-'}</td>
                 <td>
                   <span className={`badge ${u.active ? 'badge-normal' : 'badge-urgent'}`}>
-                    {u.active ? 'Active' : 'Suspended'}
+                    {u.approval_status === 'pending' ? 'Awaiting approval' : u.approval_status === 'rejected' ? 'Rejected' : u.active ? 'Active' : 'Suspended'}
                   </span>
                 </td>
                 <td style={{ display: 'flex', gap: 6 }}>
@@ -1039,7 +1311,9 @@ function TeamView({ users, currentUser, onRefresh, onNewUser }) {
                       {u.active ? 'Deactivate' : 'Reactivate'}
                     </button>
                   )}
-                  <button className="btn btn-sm" onClick={() => generateReset(u.id)}>Reset Token</button>
+                  {u.role !== 'superuser' && u.active && u.approval_status === 'approved' && (
+                    <button className="btn btn-sm" onClick={() => issueTemporaryPassword(`/api/users/${u.id}/reset-password`)}>Reset password</button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -1050,12 +1324,14 @@ function TeamView({ users, currentUser, onRefresh, onNewUser }) {
   )
 }
 
-function SettingsView({ currentUser, settings, auditLogs, onRefresh }) {
+function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySerial, onCompanySerialChange }) {
   const [companyName, setCompanyName] = useState(settings.company_name || '')
   const [brandColor, setBrandColor] = useState(settings.brand_color || '#dc2626')
   const [webhookUrl, setWebhookUrl] = useState(settings.webhook_url || '')
   const [totpSetup, setTotpSetup] = useState(null)
   const [totpVerifyCode, setTotpVerifyCode] = useState('')
+  const [serialError, setSerialError] = useState('')
+  const [serialBusy, setSerialBusy] = useState(false)
 
   const saveSettings = async () => {
     await fetch('/api/settings', {
@@ -1088,6 +1364,21 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh }) {
     }
   }
 
+  const rotateCompanySerial = async () => {
+    setSerialError('')
+    setSerialBusy(true)
+    try {
+      const response = await fetch('/api/company/serial', { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not rotate the company serial.')
+      onCompanySerialChange(data.serial)
+    } catch (error) {
+      setSerialError(error.message)
+    } finally {
+      setSerialBusy(false)
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <h2>System Settings & Hardening</h2>
@@ -1116,6 +1407,18 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh }) {
       </div>
 
       {/* Company Branding & Webhooks */}
+      {currentUser.role === 'superuser' && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <h3>Worker registration serial</h3>
+          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Share this serial privately with workers. A company admin still has to approve each registration. Rotating it invalidates the previous serial.</p>
+          {serialError && <p role="alert" style={{ color: '#ef4444' }}>{serialError}</p>}
+          {companySerial && <code style={{ overflowWrap: 'anywhere', padding: 10, background: 'var(--bg-elevated)' }}>{companySerial}</code>}
+          <button type="button" className="btn btn-primary" disabled={serialBusy} onClick={rotateCompanySerial}>
+            {serialBusy ? 'Generating…' : companySerial ? 'Rotate company serial' : 'Generate company serial'}
+          </button>
+          {companySerial && <small style={{ color: 'var(--text-muted)' }}>This value is shown only once in this session. Generate a new serial if it is lost.</small>}
+        </div>
+      )}
       {currentUser.role === 'superuser' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <h3>Company Branding & Outgoing Webhooks</h3>
@@ -1179,22 +1482,30 @@ function NewTaskModal({ users, customers, onClose, onCreated }) {
   const [fee, setFee] = useState(150)
   const [priority, setPriority] = useState('Normal')
   const [assignedTo, setAssignedTo] = useState('')
+  const [error, setError] = useState('')
 
   const submit = async (e) => {
     e.preventDefault()
-    await fetch('/api/tasks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customer,
-        location,
-        date,
-        fee,
-        priority,
-        assigned_to: assignedTo ? Number(assignedTo) : null,
-      }),
-    })
-    onCreated()
+    setError('')
+    try {
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer,
+          location,
+          date,
+          fee,
+          priority,
+          assigned_to: assignedTo ? Number(assignedTo) : null,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Could not create task.')
+      onCreated()
+    } catch (err) {
+      setError(err.message)
+    }
   }
 
   return (
@@ -1213,6 +1524,7 @@ function NewTaskModal({ users, customers, onClose, onCreated }) {
             <option value="">Unassigned</option>
             {users.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
           </select>
+          {error && <p role="alert" style={{ color: 'var(--danger, #ef4444)', margin: 0 }}>{error}</p>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
             <button type="button" className="btn" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary">Create Task</button>
@@ -1337,12 +1649,12 @@ function NewQuoteModal({ customers, onClose, onCreated }) {
   )
 }
 
-function NewUserModal({ onClose, onCreated }) {
+function NewUserModal({ currentUser, onClose, onCreated }) {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState('worker')
   const [skills, setSkills] = useState('')
+  const role = currentUser.role === 'superuser' ? 'admin' : 'worker'
 
   const submit = async (e) => {
     e.preventDefault()
@@ -1373,10 +1685,7 @@ function NewUserModal({ onClose, onCreated }) {
           <input type="text" required placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <input type="email" required placeholder="Work Email" value={email} onChange={(e) => setEmail(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <input type="password" required placeholder="Initial Password (min 12 chars)" value={password} onChange={(e) => setPassword(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <select value={role} onChange={(e) => setRole(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
-            <option value="worker">Worker / Field Technician</option>
-            <option value="admin">Administrator / Dispatcher</option>
-          </select>
+          <p style={{ margin: 0, color: 'var(--text-muted)' }}>Account role: {role === 'admin' ? 'Administrator / Dispatcher' : 'Worker / Field Technician'}</p>
           <input type="text" placeholder="Skills (comma separated, e.g. HVAC, Electrical)" value={skills} onChange={(e) => setSkills(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
             <button type="button" className="btn" onClick={onClose}>Cancel</button>

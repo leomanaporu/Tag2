@@ -53,6 +53,18 @@ const createUser = async ({ name, email, password, role, createdBy = null }) => 
   ).run(name.trim(), email.trim().toLowerCase(), passwordHash, role, createdBy)
 }
 
+const createTemporaryPassword = async (userId) => {
+  const temporaryPassword = crypto.randomBytes(18).toString('base64url')
+  const passwordHash = await hashPassword(temporaryPassword)
+  db.prepare(
+    'UPDATE users SET password_hash = ?, must_change_password = 1, reset_token_hash = NULL, reset_token_expires = NULL WHERE id = ?',
+  ).run(passwordHash, userId)
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
+  db.prepare("UPDATE password_reset_requests SET status = 'completed', resolved_at = datetime('now') WHERE user_id = ? AND status = 'pending'")
+    .run(userId)
+  return temporaryPassword
+}
+
 const bootstrapFirstOwner = async () => {
   const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count
   if (userCount > 0) return
@@ -99,7 +111,7 @@ const createSession = (userId, request) => {
   const deviceInfo = sanitizeString(request.headers['user-agent'] || 'Unknown device', 200)
   const ipAddress = sanitizeString(request.ip || '', 64)
   db.prepare(
-    'INSERT INTO sessions (token_hash, user_id, device_info, ip_address, expires_at) VALUES (?, ?, ?, ?, ?)',
+    "INSERT INTO sessions (token_hash, user_id, device_info, ip_address, created_at, expires_at) VALUES (?, ?, ?, ?, datetime('now'), ?)",
   ).run(tokenHash, userId, deviceInfo, ipAddress, Date.now() + sessionLifetime)
   return token
 }
@@ -110,6 +122,8 @@ const sanitizeUser = (u) => ({
   email: u.email,
   role: u.role,
   active: Boolean(u.active),
+  approval_status: u.approval_status || 'approved',
+  must_change_password: Boolean(u.must_change_password),
   skills: (() => { try { return JSON.parse(u.skills || '[]') } catch { return [] } })(),
   hourly_rate: Number(u.hourly_rate || 0),
   totp_enabled: Boolean(u.totp_enabled),
@@ -123,7 +137,7 @@ const requireAuth = (request, response, next) => {
   if (!token) return response.status(401).json({ error: 'Authentication required.' })
   const tokenHash = hashToken(token)
   const row = db.prepare(
-    `SELECT s.token_hash, s.expires_at, u.*
+    `SELECT s.token_hash, s.expires_at, s.superuser_verified_at, u.*
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ?`,
   ).get(tokenHash)
@@ -134,8 +148,26 @@ const requireAuth = (request, response, next) => {
     return response.status(401).json({ error: 'Session expired or account deactivated.' })
   }
 
+  const isAuthException = (
+    (request.method === 'GET' && request.path === '/api/auth/me')
+    || (request.method === 'POST' && ['/api/auth/logout', '/api/auth/reauth', '/api/auth/change-password'].includes(request.path))
+  )
+  if (row.must_change_password && !isAuthException) {
+    return response.status(403).json({
+      error: 'Change your temporary password before continuing.',
+      code: 'PASSWORD_CHANGE_REQUIRED',
+    })
+  }
+  if (row.role === 'superuser' && !row.superuser_verified_at && !isAuthException) {
+    return response.status(403).json({
+      error: 'Confirm your password before entering superuser controls.',
+      code: 'SUPERUSER_REAUTH_REQUIRED',
+    })
+  }
+
   request.user = sanitizeUser(row)
   request.sessionHash = tokenHash
+  request.superuserVerified = Boolean(row.superuser_verified_at)
   next()
 }
 
@@ -226,16 +258,70 @@ const publicPortalLimiter = rateLimit({
 app.use('/api/', generalApiLimiter)
 
 // --- AUTH & SECURITY (#31 - #37) ---
+app.post('/api/auth/register', loginLimiter, async (req, res) => {
+  const name = sanitizeString(req.body?.name, 100)
+  const email = sanitizeEmail(req.body?.email)
+  const password = String(req.body?.password || '')
+  const companySerial = sanitizeString(req.body?.companySerial, 100)
+
+  if (!name || name.length < 2 || !email || password.length < 12 || password.length > 200 || !companySerial) {
+    return res.status(400).json({ error: 'Name, valid email, 12-200 character password, and company serial are required.' })
+  }
+
+  const registration = db.prepare('SELECT serial_hash FROM company_registration WHERE id = 1').get()
+  if (!registration) {
+    return res.status(403).json({ error: 'Company registration is not available. Contact your company administrator.' })
+  }
+  const submittedSerialHash = crypto.createHash('sha256').update(companySerial).digest()
+  const storedSerialHash = Buffer.from(registration.serial_hash, 'hex')
+  if (storedSerialHash.length !== submittedSerialHash.length || !crypto.timingSafeEqual(storedSerialHash, submittedSerialHash)) {
+    return res.status(400).json({ error: 'Company serial is not valid.' })
+  }
+
+  const existing = db.prepare('SELECT id, approval_status FROM users WHERE email = ?').get(email)
+  if (existing && existing.approval_status !== 'rejected') {
+    return res.status(409).json({ error: 'An account with this email already exists.' })
+  }
+
+  const passwordHash = await hashPassword(password)
+  if (existing) {
+    db.prepare(
+      `UPDATE users SET name = ?, password_hash = ?, active = 0, approval_status = 'pending',
+       must_change_password = 0, reset_token_hash = NULL, reset_token_expires = NULL WHERE id = ?`,
+    ).run(name, passwordHash, existing.id)
+  } else {
+    try {
+      const createPendingUser = db.transaction(() => db.prepare(
+        `INSERT INTO users (name, email, password_hash, role, active, approval_status)
+         VALUES (?, ?, ?, 'worker', 0, 'pending')`,
+      ).run(name, email, passwordHash))
+      createPendingUser()
+    } catch (error) {
+      if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        return res.status(409).json({ error: 'An account with this email already exists.' })
+      }
+      throw error
+    }
+  }
+  res.status(201).json({ message: 'Registration submitted. A company admin must approve your account before you can sign in.' })
+})
+
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const email = sanitizeEmail(req.body?.email)
   const password = String(req.body?.password || '')
   const totpCode = sanitizeString(req.body?.totpCode, 10)
 
-  if (!email || !password) return res.status(400).json({ error: 'Valid email and password are required.' })
+  if (!email || !password || password.length > 200) return res.status(400).json({ error: 'Valid email and password are required.' })
 
   const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email)
   if (!user || !(await verifyPassword(password, user.password_hash))) {
     return res.status(401).json({ error: 'Invalid email or password.' })
+  }
+  if (user.approval_status === 'pending') {
+    return res.status(403).json({ error: 'Your account is waiting for approval from a company admin.' })
+  }
+  if (user.approval_status === 'rejected') {
+    return res.status(403).json({ error: 'Your registration was not approved. Contact your company admin.' })
   }
   if (!user.active) {
     return res.status(403).json({ error: 'Account has been deactivated.' })
@@ -255,6 +341,59 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   res.json({ user: sanitizeUser(user), settings: getSettingsMap() })
 })
 
+app.post('/api/auth/reauth', loginLimiter, requireAuth, async (req, res) => {
+  if (req.user.role !== 'superuser') {
+    return res.status(403).json({ error: 'Only superusers can use this confirmation step.' })
+  }
+  const password = String(req.body?.password || '')
+  const entrancePassword = process.env.TASKIT_SUPERUSER_ENTRANCE_PASSWORD
+  if (entrancePassword) {
+    const expected = Buffer.from(entrancePassword)
+    const actual = Buffer.from(password)
+    if (!password || password.length > 200 || expected.length !== actual.length || !crypto.timingSafeEqual(actual, expected)) {
+      return res.status(401).json({ error: 'Invalid superuser entrance password.' })
+    }
+  } else {
+    const user = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id)
+    if (!password || password.length > 200 || !(await verifyPassword(password, user.password_hash))) {
+      return res.status(401).json({ error: 'Invalid password.' })
+    }
+  }
+  db.prepare('UPDATE sessions SET superuser_verified_at = ? WHERE token_hash = ?')
+    .run(Date.now(), req.sessionHash)
+  logAudit({ actorUserId: req.user.id, action: 'auth.superuser_reauthenticated', targetType: 'user', targetId: req.user.id, ipAddress: req.ip })
+  res.json({ ok: true })
+})
+
+app.post('/api/auth/change-password', requireAuth, async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || '')
+  const newPassword = String(req.body?.newPassword || '')
+  if (newPassword.length < 12 || newPassword.length > 200) {
+    return res.status(400).json({ error: 'New password must be 12-200 characters.' })
+  }
+  const user = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id)
+  if (!currentPassword || !(await verifyPassword(currentPassword, user.password_hash))) {
+    return res.status(401).json({ error: 'Current password is incorrect.' })
+  }
+  const passwordHash = await hashPassword(newPassword)
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
+    .run(passwordHash, req.user.id)
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(req.user.id, req.sessionHash)
+  logAudit({ actorUserId: req.user.id, action: 'auth.password_changed', targetType: 'user', targetId: req.user.id, ipAddress: req.ip })
+  res.json({ ok: true })
+})
+
+app.post('/api/auth/password-reset-request', loginLimiter, (req, res) => {
+  const email = sanitizeEmail(req.body?.email)
+  if (email) {
+    const user = db.prepare('SELECT id, role, active, approval_status FROM users WHERE email = ?').get(email)
+    if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
+      db.prepare("INSERT OR IGNORE INTO password_reset_requests (user_id) VALUES (?)").run(user.id)
+    }
+  }
+  res.json({ message: 'If that account can be recovered, a company admin will review the request.' })
+})
+
 app.post('/api/auth/logout', requireAuth, (req, res) => {
   db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(req.sessionHash)
   res.clearCookie(cookieName, { path: '/' })
@@ -262,7 +401,11 @@ app.post('/api/auth/logout', requireAuth, (req, res) => {
 })
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ user: req.user, settings: getSettingsMap() })
+  res.json({
+    user: req.user,
+    settings: getSettingsMap(),
+    superuserReauthRequired: req.user.role === 'superuser' && !req.superuserVerified,
+  })
 })
 
 app.post('/api/auth/reset-password', loginLimiter, async (req, res) => {
@@ -270,8 +413,8 @@ app.post('/api/auth/reset-password', loginLimiter, async (req, res) => {
   const token = sanitizeString(req.body?.token, 64)
   const newPassword = String(req.body?.newPassword || '')
 
-  if (!email || !token || !newPassword || newPassword.length < 12) {
-    return res.status(400).json({ error: 'Valid email, reset token, and 12+ character password required.' })
+  if (!email || !token || newPassword.length < 12 || newPassword.length > 200) {
+    return res.status(400).json({ error: 'Valid email, reset token, and 12-200 character password required.' })
   }
   const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email)
   if (!user || !user.reset_token_hash || user.reset_token_expires < Date.now()) {
@@ -281,7 +424,7 @@ app.post('/api/auth/reset-password', loginLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Invalid reset token.' })
   }
   const passwordHash = await hashPassword(newPassword)
-  db.prepare('UPDATE users SET password_hash = ?, reset_token_hash = NULL, reset_token_expires = NULL WHERE id = ?')
+  db.prepare('UPDATE users SET password_hash = ?, reset_token_hash = NULL, reset_token_expires = NULL, must_change_password = 0 WHERE id = ?')
     .run(passwordHash, user.id)
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id)
   logAudit({ actorUserId: user.id, action: 'auth.password_reset', targetType: 'user', targetId: user.id, ipAddress: req.ip })
@@ -360,8 +503,11 @@ app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), async (re
   if (!name || !email || !password || password.length < 12) {
     return res.status(400).json({ error: 'Valid name, email, and 12+ character password are required.' })
   }
-  if (role === 'superuser' && req.user.role !== 'superuser') {
-    return res.status(403).json({ error: 'Only superusers can create superusers.' })
+  if (req.user.role === 'superuser' && role !== 'admin') {
+    return res.status(403).json({ error: 'Superusers can create admin accounts only.' })
+  }
+  if (req.user.role === 'admin' && role !== 'worker') {
+    return res.status(403).json({ error: 'Company admins can create worker accounts only.' })
   }
   try {
     const info = await createUser({ name, email, password, role, createdBy: req.user.id })
@@ -381,6 +527,92 @@ app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), async (re
   }
 })
 
+app.post('/api/company/serial', requireAuth, requireRole('superuser'), (req, res) => {
+  const serial = crypto.randomBytes(24).toString('base64url')
+  const serialHash = crypto.createHash('sha256').update(serial).digest('hex')
+  db.prepare(
+    `INSERT INTO company_registration (id, serial_hash, updated_by)
+     VALUES (1, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET serial_hash = excluded.serial_hash, updated_by = excluded.updated_by, updated_at = datetime('now')`,
+  ).run(serialHash, req.user.id)
+  logAudit({ actorUserId: req.user.id, action: 'company.registration_serial_rotated', targetType: 'settings' })
+  res.status(201).json({ serial })
+})
+
+app.get('/api/admin/worker-requests', requireAuth, requireRole('admin'), (_req, res) => {
+  const rows = db.prepare(
+    "SELECT * FROM users WHERE role = 'worker' AND approval_status = 'pending' ORDER BY created_at ASC",
+  ).all()
+  res.json({ requests: rows.map(sanitizeUser) })
+})
+
+app.post('/api/admin/worker-requests/:id/approve', requireAuth, requireRole('admin'), (req, res) => {
+  const targetId = Number(req.params.id)
+  const result = db.prepare(
+    "UPDATE users SET active = 1, approval_status = 'approved' WHERE id = ? AND role = 'worker' AND approval_status = 'pending'",
+  ).run(targetId)
+  if (!result.changes) return res.status(404).json({ error: 'Pending worker request not found.' })
+  logAudit({ actorUserId: req.user.id, action: 'user.registration_approved', targetType: 'user', targetId })
+  res.json({ ok: true })
+})
+
+app.post('/api/admin/worker-requests/:id/reject', requireAuth, requireRole('admin'), (req, res) => {
+  const targetId = Number(req.params.id)
+  const result = db.prepare(
+    "UPDATE users SET active = 0, approval_status = 'rejected' WHERE id = ? AND role = 'worker' AND approval_status = 'pending'",
+  ).run(targetId)
+  if (!result.changes) return res.status(404).json({ error: 'Pending worker request not found.' })
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
+  logAudit({ actorUserId: req.user.id, action: 'user.registration_rejected', targetType: 'user', targetId })
+  res.json({ ok: true })
+})
+
+app.get('/api/admin/password-reset-requests', requireAuth, requireRole('admin'), (_req, res) => {
+  const requests = db.prepare(
+    `SELECT r.id, r.user_id, r.created_at, u.name, u.email, u.role
+     FROM password_reset_requests r JOIN users u ON u.id = r.user_id
+     WHERE r.status = 'pending' ORDER BY r.created_at ASC`,
+  ).all()
+  res.json({ requests })
+})
+
+app.post('/api/users/:id/reset-password', requireAuth, requireRole('superuser', 'admin'), async (req, res) => {
+  const targetId = Number(req.params.id)
+  const target = db.prepare('SELECT role, active, approval_status FROM users WHERE id = ?').get(targetId)
+  if (!target || target.role === 'superuser' || !target.active || target.approval_status !== 'approved') {
+    return res.status(404).json({ error: 'Recoverable account not found.' })
+  }
+  if (targetId === req.user.id) {
+    return res.status(400).json({ error: 'Ask another company admin to reset your password.' })
+  }
+  const temporaryPassword = await createTemporaryPassword(targetId)
+  logAudit({ actorUserId: req.user.id, action: 'user.temporary_password_issued', targetType: 'user', targetId })
+  res.json({ temporaryPassword })
+})
+
+app.post('/api/admin/password-reset-requests/:id/issue', requireAuth, requireRole('admin'), async (req, res) => {
+  const requestId = Number(req.params.id)
+  const resetRequest = db.prepare(
+    `SELECT r.user_id, u.role, u.active, u.approval_status
+     FROM password_reset_requests r JOIN users u ON u.id = r.user_id
+     WHERE r.id = ? AND r.status = 'pending'`,
+  ).get(requestId)
+  if (!resetRequest || resetRequest.role === 'superuser' || !resetRequest.active || resetRequest.approval_status !== 'approved') {
+    return res.status(404).json({ error: 'Pending password recovery request not found.' })
+  }
+  if (resetRequest.user_id === req.user.id) {
+    return res.status(400).json({ error: 'Ask another company admin to reset your password.' })
+  }
+  const temporaryPassword = await createTemporaryPassword(resetRequest.user_id)
+  logAudit({
+    actorUserId: req.user.id,
+    action: 'user.password_recovery_completed',
+    targetType: 'user',
+    targetId: resetRequest.user_id,
+  })
+  res.json({ temporaryPassword })
+})
+
 app.patch('/api/users/:id', requireAuth, requireRole('superuser', 'admin'), (req, res) => {
   const targetId = Number(req.params.id)
   const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId)
@@ -391,6 +623,9 @@ app.patch('/api/users/:id', requireAuth, requireRole('superuser', 'admin'), (req
 
   const { role, active, skills, hourly_rate, can_view_billing, can_delete_records } = req.body || {}
   const validRole = role && ['admin', 'worker', 'superuser'].includes(role) ? role : null
+  if (target.approval_status === 'pending' && active !== undefined) {
+    return res.status(403).json({ error: 'Only a company admin can approve a pending worker request.' })
+  }
   if (validRole === 'superuser' && req.user.role !== 'superuser') {
     return res.status(403).json({ error: 'Only superusers can grant superuser role.' })
   }

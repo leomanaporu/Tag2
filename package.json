@@ -8,7 +8,7 @@
     "dev:api": "node --watch server/index.js",
     "dev:web": "vite",
     "start": "node server/index.js",
-    "test": "node --test tests/system.test.js tests/security.test.js",
+    "test": "node --test tests/system.test.js tests/security.test.js tests/auth-workflows.test.js",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview"
