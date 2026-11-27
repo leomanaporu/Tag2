@@ -1,55 +1,152 @@
 :root {
-  font-family: 'Inter', 'Segoe UI', sans-serif;
-  line-height: 1.5;
-  font-weight: 400;
-  color: #f5f5f5;
-  background:
-    radial-gradient(circle at top, rgba(220, 38, 38, 0.1), transparent 32%),
-    linear-gradient(180deg, #090909, #111111 42%, #080808 100%);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  color-scheme: dark;
+  --bg-primary: #0a0a0c;
+  --bg-surface: #141418;
+  --bg-elevated: #1e1e24;
+  --border-color: #272730;
+  --text-main: #f3f4f6;
+  --text-muted: #9ca3af;
+  --brand-color: #dc2626;
+  --brand-hover: #b91c1c;
+  --status-draft: #6b7280;
+  --status-unassigned: #eab308;
+  --status-scheduled: #3b82f6;
+  --status-en-route: #a855f7;
+  --status-in-progress: #06b6d4;
+  --status-on-hold: #f97316;
+  --status-pending-review: #ec4899;
+  --status-completed: #10b981;
 }
 
-* {
-  box-sizing: border-box;
+[data-theme="light"] {
+  --bg-primary: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --border-color: #e2e8f0;
+  --text-main: #0f172a;
+  --text-muted: #64748b;
 }
 
-html {
-  scroll-behavior: smooth;
+[data-theme="high-contrast"] {
+  --bg-primary: #000000;
+  --bg-surface: #0a0a0a;
+  --bg-elevated: #171717;
+  --border-color: #ffffff;
+  --text-main: #ffffff;
+  --text-muted: #d4d4d4;
 }
 
+* { box-sizing: border-box; }
 body {
   margin: 0;
-  min-width: 320px;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg-primary);
+  color: var(--text-main);
   min-height: 100vh;
 }
 
-body,
-button,
-input,
-textarea {
+button, input, select, textarea {
   font-family: inherit;
-}
-
-img {
-  max-width: 100%;
-  display: block;
-}
-
-#root {
-  min-height: 100vh;
-}
-
-a {
   color: inherit;
 }
 
-h1,
-h2,
-h3,
-p {
-  margin-top: 0;
+.btn {
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn:hover { filter: brightness(1.15); }
+.btn-primary {
+  background: var(--brand-color);
+  border-color: var(--brand-color);
+  color: #fff;
+}
+.btn-sm { padding: 4px 8px; font-size: 0.85rem; }
+.badge {
+  padding: 3px 8px;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.badge-urgent { background: rgba(220, 38, 38, 0.2); color: #ef4444; border: 1px solid #ef4444; }
+.badge-high { background: rgba(249, 115, 22, 0.2); color: #f97316; border: 1px solid #f97316; }
+.badge-normal { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid #3b82f6; }
+.badge-low { background: rgba(107, 114, 128, 0.2); color: #9ca3af; border: 1px solid #6b7280; }
+
+.status-badge {
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.status-draft { background: #374151; color: #d1d5db; }
+.status-unassigned { background: #713f12; color: #fef08a; }
+.status-scheduled { background: #1e3a8a; color: #93c5fd; }
+.status-en-route { background: #581c87; color: #e9d5ff; }
+.status-in-progress { background: #155e75; color: #a5f3fc; }
+.status-on-hold { background: #7c2d12; color: #fed7aa; }
+.status-pending-review { background: #831843; color: #fbcfe8; }
+.status-completed { background: #064e3b; color: #a7f3d0; }
+
+.table-container {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th, td {
+  padding: 12px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-color);
+}
+th {
+  background: var(--bg-elevated);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+tr:hover td { background: rgba(255, 255, 255, 0.02); }
+
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+}
+.grid-cols-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 16px;
+}
+.modal-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  max-width: 650px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 24px;
 }
