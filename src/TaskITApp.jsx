@@ -52,7 +52,7 @@ function App() {
   const [tasks, setTasks] = useState([])
   const [accounts, setAccounts] = useState([])
   const [setupForm, setSetupForm] = useState({ companyName: '', name: '', email: '', password: '' })
-  const [loginForm, setLoginForm] = useState({ email: '', password: '' })
+  const [loginForm, setLoginForm] = useState({ username: '', password: '' })
   const [loginBusy, setLoginBusy] = useState(false)
   const [taskForm, setTaskForm] = useState({ date: addDays(0), customer: '', location: '', fee: '' })
   const [accountForm, setAccountForm] = useState({ name: '', email: '', password: '' })
@@ -158,7 +158,7 @@ function App() {
         body: JSON.stringify(loginForm),
       })
       await loadWorkspace()
-      setLoginForm({ email: '', password: '' })
+      setLoginForm({ username: '', password: '' })
     } catch (error) {
       setPageError(error.message)
     } finally {
@@ -297,15 +297,15 @@ function App() {
             {needsSetup && <label className="auth-field"><span>Company name</span><input type="text" autoComplete="organization" value={setupForm.companyName} onChange={(event) => setSetupForm((current) => ({ ...current, companyName: event.target.value }))} minLength="2" maxLength="160" required /></label>}
             {needsSetup && <label className="auth-field"><span>Your name</span><input type="text" autoComplete="name" value={setupForm.name} onChange={(event) => setSetupForm((current) => ({ ...current, name: event.target.value }))} minLength="2" maxLength="120" required /></label>}
             <label className="auth-field">
-              <span>Work email</span>
+              <span>Username</span>
               <input
-                type="email"
+                type="text"
                 autoComplete="username"
-                value={needsSetup ? setupForm.email : loginForm.email}
+                value={needsSetup ? setupForm.email : loginForm.username}
                 onChange={(event) => needsSetup
                   ? setSetupForm((current) => ({ ...current, email: event.target.value }))
-                  : setLoginForm((current) => ({ ...current, email: event.target.value }))}
-                placeholder="you@company.com"
+                  : setLoginForm((current) => ({ ...current, username: event.target.value }))}
+                placeholder="your username"
                 required
               />
             </label>
