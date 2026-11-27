@@ -1,7 +1,15 @@
-import React, { useCallback, useState, useEffect, useRef } from 'react'
+import React, { useCallback, useState, useEffect } from 'react'
 
 const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
+const DEFAULT_TASK_DATE = new Date().toISOString().slice(0, 10)
+
+const fetchJson = async (url, options) => {
+  const response = await fetch(url, options)
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`)
+  return data
+}
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null)
@@ -14,7 +22,7 @@ export default function App() {
   const [selectedTask, setSelectedTask] = useState(null)
   const [customers, setCustomers] = useState([])
   const [inventory, setInventory] = useState([])
-  const [quotes, setQuotes] = useState([])
+  const [, setQuotes] = useState([])
   const [users, setUsers] = useState([])
   const [workerRequests, setWorkerRequests] = useState([])
   const [passwordRequests, setPasswordRequests] = useState([])
@@ -55,7 +63,7 @@ export default function App() {
   const [generatedCompanySerial, setGeneratedCompanySerial] = useState('')
 
   // Offline banner
-  const [isOnline, setIsOnline] = useState(navigator.onLine)
+  const [, setIsOnline] = useState(navigator.onLine)
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -88,7 +96,12 @@ export default function App() {
   // Fetch initial profile
   useEffect(() => {
     fetch('/api/auth/me')
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (response) => {
+        if (response.status === 401) return null
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.error || `Profile request failed (${response.status}).`)
+        return data
+      })
       .then((data) => {
         if (data?.user) {
           setCurrentUser(data.user)
@@ -96,35 +109,62 @@ export default function App() {
           setSuperuserVerified(data.user.role !== 'superuser' || !data.superuserReauthRequired)
         }
       })
-      .catch(() => {})
+      .catch((error) => console.error('Could not load the current profile:', error))
   }, [])
 
   // Fetch main entities whenever user changes or tab changes
-  const refreshData = useCallback(() => {
+  const refreshData = useCallback(async () => {
     if (!currentUser) return
     if (currentUser.must_change_password || (currentUser.role === 'superuser' && !superuserVerified)) return
-    fetch('/api/tasks').then((r) => r.json()).then((d) => setTasks(d.tasks || []))
-    fetch('/api/customers').then((r) => r.json()).then((d) => setCustomers(d.customers || []))
-    fetch('/api/inventory').then((r) => r.json()).then((d) => setInventory(d.items || []))
-    fetch('/api/quotes').then((r) => r.json()).then((d) => setQuotes(d.quotes || []))
-    fetch('/api/users').then((r) => r.json()).then((d) => setUsers(d.users || []))
-    fetch('/api/notifications').then((r) => r.json()).then((d) => setNotifications(d.notifications || []))
-    fetch('/api/analytics/dashboard').then((r) => r.json()).then((d) => {
-      setKpis(d.kpis)
-      setProductivity(d.productivity || [])
-      setTodayAssignments(d.todayAssignments || [])
-    })
+    const entities = [
+      ['/api/tasks', setTasks, 'tasks'],
+      ['/api/customers', setCustomers, 'customers'],
+      ['/api/inventory', setInventory, 'items'],
+      ['/api/quotes', setQuotes, 'quotes'],
+      ['/api/users', setUsers, 'users'],
+      ['/api/notifications', setNotifications, 'notifications'],
+    ]
+    await Promise.all(entities.map(async ([path, update, key]) => {
+      try {
+        const data = await fetchJson(path)
+        update(data[key] || [])
+      } catch (error) {
+        console.error(`Could not refresh ${path}:`, error)
+      }
+    }))
+    try {
+      const dashboard = await fetchJson('/api/analytics/dashboard')
+      setKpis(dashboard.kpis)
+      setProductivity(dashboard.productivity || [])
+      setTodayAssignments(dashboard.todayAssignments || [])
+    } catch (error) {
+      console.error('Could not refresh the analytics dashboard:', error)
+    }
     if (['superuser', 'admin'].includes(currentUser.role)) {
-      fetch('/api/audit-log').then((r) => r.json()).then((d) => setAuditLogs(d.logs || []))
+      try {
+        const data = await fetchJson('/api/audit-log')
+        setAuditLogs(data.logs || [])
+      } catch (error) {
+        console.error('Could not refresh the audit log:', error)
+      }
     }
     if (currentUser.role === 'admin') {
-      fetch('/api/admin/worker-requests').then((r) => r.json()).then((d) => setWorkerRequests(d.requests || []))
-      fetch('/api/admin/password-reset-requests').then((r) => r.json()).then((d) => setPasswordRequests(d.requests || []))
+      await Promise.all([
+        ['/api/admin/worker-requests', setWorkerRequests],
+        ['/api/admin/password-reset-requests', setPasswordRequests],
+      ].map(async ([path, update]) => {
+        try {
+          const data = await fetchJson(path)
+          update(data.requests || [])
+        } catch (error) {
+          console.error(`Could not refresh ${path}:`, error)
+        }
+      }))
     }
   }, [currentUser, superuserVerified])
 
   useEffect(() => {
-    refreshData()
+    Promise.resolve().then(refreshData)
   }, [refreshData])
 
   const selectedTaskId = selectedTask?.id
@@ -146,16 +186,19 @@ export default function App() {
 
   // Instant Search Handler
   useEffect(() => {
-    if (!searchQuery.trim()) {
-      setSearchResults({ tasks: [], customers: [], users: [] })
-      return
-    }
+    if (!searchQuery.trim()) return
+    const controller = new AbortController()
     const timer = setTimeout(() => {
-      fetch(`/api/search?q=${encodeURIComponent(searchQuery)}`)
-        .then((r) => r.json())
+      fetchJson(`/api/search?q=${encodeURIComponent(searchQuery)}`, { signal: controller.signal })
         .then((d) => setSearchResults(d))
+        .catch((error) => {
+          if (error.name !== 'AbortError') console.error('Task search failed:', error)
+        })
     }, 200)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
   }, [searchQuery])
 
   const handleLogin = async (e) => {
@@ -286,22 +329,28 @@ export default function App() {
   }
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST' })
-    setCurrentUser(null)
-    setSelectedTask(null)
-    setSuperuserVerified(false)
-    setAuthMode('login')
-    setWorkerRequests([])
-    setPasswordRequests([])
-    setGeneratedCompanySerial('')
-    setReauthPassword('')
+    try {
+      await fetchJson('/api/auth/logout', { method: 'POST' })
+    } catch (error) {
+      alert(error.message)
+    } finally {
+      setCurrentUser(null)
+      setSelectedTask(null)
+      setSuperuserVerified(false)
+      setAuthMode('login')
+      setWorkerRequests([])
+      setPasswordRequests([])
+      setGeneratedCompanySerial('')
+      setReauthPassword('')
+    }
   }
 
   const openTaskDetail = async (id) => {
-    const res = await fetch(`/api/tasks/${id}`)
-    if (res.ok) {
-      const d = await res.json()
-      setSelectedTask(d.task)
+    try {
+      const data = await fetchJson(`/api/tasks/${id}`)
+      setSelectedTask(data.task)
+    } catch (error) {
+      alert(error.message)
     }
   }
 
@@ -500,9 +549,13 @@ export default function App() {
         {/* Right controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {/* Notifications */}
-          <button className="btn btn-sm" style={{ position: 'relative' }} onClick={() => {
-            fetch('/api/notifications/read-all', { method: 'POST' })
-            setNotifications(notifications.map((n) => ({ ...n, is_read: 1 })))
+          <button className="btn btn-sm" style={{ position: 'relative' }} onClick={async () => {
+            try {
+              await fetchJson('/api/notifications/read-all', { method: 'POST' })
+              setNotifications(notifications.map((n) => ({ ...n, is_read: 1 })))
+            } catch (error) {
+              alert(error.message)
+            }
           }}>
             🔔
             {notifications.filter((n) => !n.is_read).length > 0 && (
@@ -789,7 +842,11 @@ export default function App() {
               type="text"
               placeholder="Search tasks, clients, addresses, workers..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                const query = e.target.value
+                setSearchQuery(query)
+                if (!query.trim()) setSearchResults({ tasks: [], customers: [], users: [] })
+              }}
               style={{ width: '100%', padding: 12, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, fontSize: '1.1rem' }}
             />
             <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -890,11 +947,15 @@ function ReportView({ currentUser }) {
     const response = await fetch('/api/reports')
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || 'Could not load reports.')
-    setReports(data.reports || [])
+    return data.reports || []
   }, [])
 
   useEffect(() => {
-    refreshReports().catch((requestError) => setError(requestError.message))
+    let active = true
+    refreshReports()
+      .then((savedReports) => { if (active) setReports(savedReports) })
+      .catch((requestError) => { if (active) setError(requestError.message) })
+    return () => { active = false }
   }, [refreshReports])
 
   const submitReport = async (event) => {
@@ -913,7 +974,7 @@ function ReportView({ currentUser }) {
       setSubject('')
       setDescription('')
       setNotice('Your report was submitted.')
-      await refreshReports()
+      setReports(await refreshReports())
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -1032,70 +1093,72 @@ function HelpView() {
   )
 }
 
-function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
+function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) {
   const [newChecklist, setNewChecklist] = useState('')
-  const [activeTimer, setActiveTimer] = useState(task.time_logs?.find((l) => !l.ended_at))
+  const activeTimer = task.time_logs?.find((log) => !log.ended_at)
   const [signerName, setSignerName] = useState('')
-  const [signatureUrl, setSignatureUrl] = useState('')
   const [partName, setPartName] = useState('')
   const [partQty, setPartQty] = useState(1)
   const [partPrice, setPartPrice] = useState(0)
 
+  const submitTaskRequest = async (url, options) => {
+    try {
+      await fetchJson(url, options)
+      await onRefresh()
+      return true
+    } catch (error) {
+      alert(error.message)
+      return false
+    }
+  }
+
   // Status transitions
   const updateStatus = async (status) => {
-    const res = await fetch(`/api/tasks/${task.id}`, {
+    await submitTaskRequest(`/api/tasks/${task.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status }),
     })
-    const d = await res.json()
-    if (!res.ok) alert(d.error || 'Failed to update')
-    else onRefresh()
   }
 
   // SOP Checklist
   const addChecklistItem = async () => {
     if (!newChecklist.trim()) return
-    await fetch(`/api/tasks/${task.id}/checklists`, {
+    const saved = await submitTaskRequest(`/api/tasks/${task.id}/checklists`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: newChecklist }),
     })
-    setNewChecklist('')
-    onRefresh()
+    if (saved) setNewChecklist('')
   }
 
   const toggleChecklist = async (itemId, completed) => {
-    await fetch(`/api/tasks/${task.id}/checklists/${itemId}`, {
+    await submitTaskRequest(`/api/tasks/${task.id}/checklists/${itemId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ completed: !completed }),
     })
-    onRefresh()
   }
 
   // Clock In / Out
   const clockIn = async () => {
-    const res = await fetch(`/api/tasks/${task.id}/clock-in`, { method: 'POST' })
-    if (res.ok) onRefresh()
+    await submitTaskRequest(`/api/tasks/${task.id}/clock-in`, { method: 'POST' })
   }
   const clockOut = async () => {
-    const res = await fetch(`/api/tasks/${task.id}/clock-out`, { method: 'POST' })
-    if (res.ok) onRefresh()
+    await submitTaskRequest(`/api/tasks/${task.id}/clock-out`, { method: 'POST' })
   }
 
   // GPS Check-in
   const captureGps = () => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(async (pos) => {
-        await fetch(`/api/tasks/${task.id}/checkin`, {
+        const saved = await submitTaskRequest(`/api/tasks/${task.id}/checkin`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
         })
-        alert('GPS Coordinates logged!')
-        onRefresh()
-      })
+        if (saved) alert('GPS Coordinates logged!')
+      }, (error) => alert(error.message))
     }
   }
 
@@ -1105,26 +1168,25 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
     if (!file) return
     const reader = new FileReader()
     reader.onload = async () => {
-      await fetch(`/api/tasks/${task.id}/photos`, {
+      await submitTaskRequest(`/api/tasks/${task.id}/photos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind, data_url: reader.result, caption: file.name }),
       })
-      onRefresh()
     }
+    reader.onerror = () => alert('Could not read the selected image.')
     reader.readAsDataURL(file)
   }
 
   // Add Part
   const addPart = async () => {
     if (!partName) return
-    await fetch(`/api/tasks/${task.id}/parts`, {
+    const saved = await submitTaskRequest(`/api/tasks/${task.id}/parts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ item_name: partName, quantity: partQty, unit_price: partPrice }),
     })
-    setPartName('')
-    onRefresh()
+    if (saved) setPartName('')
   }
 
   // Digital Signature
@@ -1133,13 +1195,12 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
     // Generate simple data SVG signature if canvas not present
     const canvas = document.getElementById('sig-canvas')
     const dataUrl = canvas ? canvas.toDataURL() : 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><text y="35" font-family="cursive" font-size="24">' + encodeURIComponent(signerName) + '</text></svg>'
-    await fetch(`/api/tasks/${task.id}/signature`, {
+    const saved = await submitTaskRequest(`/api/tasks/${task.id}/signature`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ signature_data: dataUrl, signed_by: signerName }),
     })
-    alert('Signature captured!')
-    onRefresh()
+    if (saved) alert('Signature captured!')
   }
 
   return (
@@ -1307,12 +1368,15 @@ function TaskDetailView({ task, currentUser, onBack, onRefresh }) {
   )
 }
 
-function DispatchView({ tasks, users, onOpenTask }) {
-  const [filterSkill, setFilterSkill] = useState('')
+export function DispatchView({ tasks, users: _users, onOpenTask }) {
   const [workload, setWorkload] = useState([])
 
   useEffect(() => {
-    fetch('/api/dispatch/workload').then((r) => r.json()).then((d) => setWorkload(d.workload || []))
+    let active = true
+    fetchJson('/api/dispatch/workload')
+      .then((data) => { if (active) setWorkload(data.workload || []) })
+      .catch((error) => console.error('Could not load dispatch workload:', error))
+    return () => { active = false }
   }, [])
 
   return (
@@ -1365,7 +1429,7 @@ function DispatchView({ tasks, users, onOpenTask }) {
   )
 }
 
-function CrmView({ customers, onRefresh, onNewCustomer }) {
+export function CrmView({ customers, onRefresh: _onRefresh, onNewCustomer }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1400,12 +1464,16 @@ function CrmView({ customers, onRefresh, onNewCustomer }) {
 
 function InventoryView({ items, onRefresh, onNewItem }) {
   const updateStock = async (id, quantity) => {
-    await fetch(`/api/inventory/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ quantity }),
-    })
-    onRefresh()
+    try {
+      await fetchJson(`/api/inventory/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quantity }),
+      })
+      await onRefresh()
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
   return (
@@ -1459,12 +1527,14 @@ function InventoryView({ items, onRefresh, onNewItem }) {
   )
 }
 
-function QuotesView({ quotes, customers, onRefresh, onNewQuote }) {
+export function QuotesView({ quotes, customers: _customers, onRefresh, onNewQuote }) {
   const convertQuote = async (id) => {
-    const res = await fetch(`/api/quotes/${id}/convert`, { method: 'POST' })
-    if (res.ok) {
+    try {
+      await fetchJson(`/api/quotes/${id}/convert`, { method: 'POST' })
       alert('Converted directly to active task!')
-      onRefresh()
+      await onRefresh()
+    } catch (error) {
+      alert(error.message)
     }
   }
 
@@ -1649,7 +1719,7 @@ function DatabaseInspector() {
   const [tableRefresh, setTableRefresh] = useState(0)
   const [rowRefresh, setRowRefresh] = useState(0)
   const [loadingTables, setLoadingTables] = useState(true)
-  const [loadingRows, setLoadingRows] = useState(false)
+  const [loadingRows, setLoadingRows] = useState(true)
   const [error, setError] = useState('')
   const [editor, setEditor] = useState(null)
   const [editorError, setEditorError] = useState('')
@@ -1690,7 +1760,6 @@ function DatabaseInspector() {
 
   useEffect(() => {
     let active = true
-    setLoadingTables(true)
     requestJson('/api/admin/db/tables')
       .then((data) => {
         if (!active) return
@@ -1728,8 +1797,6 @@ function DatabaseInspector() {
       sortDir,
     })
     if (sortBy) params.set('sortBy', sortBy)
-    setLoadingRows(true)
-    setError('')
     requestJson(`/api/admin/db/tables/${encodeURIComponent(selectedTable)}?${params}`)
       .then((data) => {
         if (!active) return
@@ -1747,7 +1814,14 @@ function DatabaseInspector() {
     return () => { active = false }
   }, [selectedTable, page, search, sortBy, sortDir, rowRefresh, needsReauth, requestJson])
 
+  const beginRowsLoad = () => {
+    setLoadingRows(true)
+    setError('')
+  }
+
   const refreshInspector = () => {
+    setLoadingTables(true)
+    beginRowsLoad()
     setRowRefresh((value) => value + 1)
     setTableRefresh((value) => value + 1)
   }
@@ -1918,7 +1992,7 @@ function DatabaseInspector() {
                 <button
                   type="button"
                   key={table.name}
-                  onClick={() => { setSelectedTable(table.name); setTableData(null); setPage(0); setSortBy(''); setSearch('') }}
+                  onClick={() => { beginRowsLoad(); setSelectedTable(table.name); setTableData(null); setPage(0); setSortBy(''); setSearch('') }}
                   className={`btn btn-sm ${selectedTable === table.name ? 'btn-primary' : ''}`}
                   style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left' }}
                 >
@@ -1960,7 +2034,7 @@ function DatabaseInspector() {
                     {tableData && <small style={{ color: 'var(--text-muted)' }}>{tableData.total} rows · {tableData.columns.length} columns</small>}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <input aria-label="Search table rows" placeholder="Search rows…" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }} />
+                    <input aria-label="Search table rows" placeholder="Search rows…" value={search} onChange={(event) => { beginRowsLoad(); setSearch(event.target.value); setPage(0) }} />
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => { setEditorError(''); setEditor({ mode: 'add', row: {} }) }} disabled={!selectedTable || protectedTable}>Add Row</button>
                   </div>
                 </div>
@@ -1981,6 +2055,7 @@ function DatabaseInspector() {
                               type="button"
                               disabled={/password_hash|serial_hash|token_hash|reset_token_hash|totp_secret|secret/i.test(column.name)}
                               onClick={() => {
+                                beginRowsLoad()
                                 setSortDir((direction) => sortBy === column.name && direction === 'asc' ? 'desc' : 'asc')
                                 setSortBy(column.name)
                               }}
@@ -2028,9 +2103,9 @@ function DatabaseInspector() {
                       {tableData.total === 0 ? 0 : page * pageSize + 1}–{Math.min((page + 1) * pageSize, tableData.total)} of {tableData.total}
                     </small>
                     <div style={{ display: 'flex', gap: 8 }}>
-                      <button type="button" className="btn btn-sm" disabled={page === 0 || loadingRows} onClick={() => setPage((value) => Math.max(0, value - 1))}>Previous</button>
+                      <button type="button" className="btn btn-sm" disabled={page === 0 || loadingRows} onClick={() => { beginRowsLoad(); setPage((value) => Math.max(0, value - 1)) }}>Previous</button>
                       <span style={{ alignSelf: 'center' }}>{page + 1} / {pageCount}</span>
-                      <button type="button" className="btn btn-sm" disabled={page + 1 >= pageCount || loadingRows} onClick={() => setPage((value) => value + 1)}>Next</button>
+                      <button type="button" className="btn btn-sm" disabled={page + 1 >= pageCount || loadingRows} onClick={() => { beginRowsLoad(); setPage((value) => value + 1) }}>Next</button>
                     </div>
                   </div>
                 )}
@@ -2309,33 +2384,39 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
   const [serialBusy, setSerialBusy] = useState(false)
 
   const saveSettings = async () => {
-    await fetch('/api/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ company_name: companyName, brand_color: brandColor, webhook_url: webhookUrl }),
-    })
-    alert('Settings saved!')
-    onRefresh()
+    try {
+      await fetchJson('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ company_name: companyName, brand_color: brandColor, webhook_url: webhookUrl }),
+      })
+      alert('Settings saved!')
+      await onRefresh()
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
   const startTotp = async () => {
-    const res = await fetch('/api/auth/2fa/setup', { method: 'POST' })
-    const d = await res.json()
-    setTotpSetup(d)
+    try {
+      setTotpSetup(await fetchJson('/api/auth/2fa/setup', { method: 'POST' }))
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
   const confirmTotp = async () => {
-    const res = await fetch('/api/auth/2fa/enable', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: totpVerifyCode }),
-    })
-    if (res.ok) {
+    try {
+      await fetchJson('/api/auth/2fa/enable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: totpVerifyCode }),
+      })
       alert('2FA enabled successfully!')
       setTotpSetup(null)
-      onRefresh()
-    } else {
-      alert('Invalid verification code.')
+      await onRefresh()
+    } catch (error) {
+      alert(error.message)
     }
   }
 
@@ -2439,6 +2520,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
                     <td>{log.target_type} #{log.target_id || '-'}</td>
                   </tr>
                 ))}
+                {auditLogs.length === 0 && <tr><td colSpan={4}>No audit logs found.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -2450,10 +2532,10 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
 
 // --- FORM MODALS ---
 
-function NewTaskModal({ users, customers, onClose, onCreated }) {
+function NewTaskModal({ users, customers: _customers, onClose, onCreated }) {
   const [customer, setCustomer] = useState('')
   const [location, setLocation] = useState('')
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
+  const [date, setDate] = useState(DEFAULT_TASK_DATE)
   const [scheduledStart, setScheduledStart] = useState('')
   const [scheduledEnd, setScheduledEnd] = useState('')
   const [fee, setFee] = useState(150)
@@ -2526,12 +2608,16 @@ function NewCustomerModal({ onClose, onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault()
-    await fetch('/api/customers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, phone, billing_address: billingAddress }),
-    })
-    onCreated()
+    try {
+      await fetchJson('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, phone, billing_address: billingAddress }),
+      })
+      onCreated()
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
   return (
@@ -2561,12 +2647,16 @@ function NewInventoryModal({ onClose, onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault()
-    await fetch('/api/inventory', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, quantity, unit_cost: unitCost, purchased_by: purchasedBy }),
-    })
-    onCreated()
+    try {
+      await fetchJson('/api/inventory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, quantity, unit_cost: unitCost, purchased_by: purchasedBy }),
+      })
+      onCreated()
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
   return (
@@ -2604,16 +2694,20 @@ function NewQuoteModal({ customers, onClose, onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault()
-    await fetch('/api/quotes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title,
-        customer_id: customerId ? Number(customerId) : null,
-        items: [{ desc: itemDesc, qty: 1, price: itemPrice }],
-      }),
-    })
-    onCreated()
+    try {
+      await fetchJson('/api/quotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          customer_id: customerId ? Number(customerId) : null,
+          items: [{ desc: itemDesc, qty: 1, price: itemPrice }],
+        }),
+      })
+      onCreated()
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
   return (
@@ -2627,7 +2721,7 @@ function NewQuoteModal({ customers, onClose, onCreated }) {
             {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <input type="text" required placeholder="Line Item Description" value={itemDesc} onChange={(e) => setItemDesc(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required placeholder="Estimated Price ($)" value={itemPrice} onChange={(e) => setItemPrice(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <input type="number" required min="0" max="1000000" step="0.01" placeholder="Estimated Price ($)" value={itemPrice} onChange={(e) => setItemPrice(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
             <button type="button" className="btn" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn btn-primary">Save Quote</button>
@@ -2647,22 +2741,21 @@ function NewUserModal({ currentUser, onClose, onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault()
-    const res = await fetch('/api/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        email,
-        password,
-        role,
-        skills: skills.split(',').map((s) => s.trim()).filter(Boolean),
-      }),
-    })
-    if (!res.ok) {
-      const d = await res.json()
-      alert(d.error || 'Failed to create user')
-    } else {
+    try {
+      await fetchJson('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          email,
+          password,
+          role,
+          skills: skills.split(',').map((s) => s.trim()).filter(Boolean),
+        }),
+      })
       onCreated()
+    } catch (error) {
+      alert(error.message)
     }
   }
 
@@ -2673,7 +2766,7 @@ function NewUserModal({ currentUser, onClose, onCreated }) {
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
           <input type="text" required placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <input type="email" required placeholder="Work Email" value={email} onChange={(e) => setEmail(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="password" required placeholder="Initial Password (min 12 chars)" value={password} onChange={(e) => setPassword(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
+          <input type="password" required minLength="12" maxLength="200" placeholder="Initial Password (min 12 chars)" value={password} onChange={(e) => setPassword(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <p style={{ margin: 0, color: 'var(--text-muted)' }}>Account role: {role === 'admin' ? 'Administrator / Dispatcher' : 'Worker / Field Technician'}</p>
           <input type="text" placeholder="Skills (comma separated, e.g. HVAC, Electrical)" value={skills} onChange={(e) => setSkills(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>

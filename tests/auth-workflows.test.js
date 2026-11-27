@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
-import Database from 'better-sqlite3'
+import { openDatabase } from '../server/db.js'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
@@ -20,7 +20,7 @@ const legacySerialHash = crypto.createHash('sha256').update(legacySerial).digest
 let server
 let baseUrl
 
-const legacyDatabase = new Database(databasePath)
+const legacyDatabase = openDatabase(databasePath)
 legacyDatabase.pragma('foreign_keys = OFF')
 legacyDatabase.exec(`
   CREATE TABLE users (
@@ -179,7 +179,7 @@ after(async () => {
 })
 
 test('company registration, admin approval, recovery, and superuser reauthentication', async () => {
-  const migrationDatabase = new Database(databasePath, { readonly: true })
+  const migrationDatabase = openDatabase(databasePath, { readOnly: true })
   const taskPartForeignKey = migrationDatabase.pragma('foreign_key_list(task_parts)')
     .find((foreignKey) => foreignKey.from === 'task_id')
   const quoteTaskForeignKey = migrationDatabase.pragma('foreign_key_list(quotes)')
@@ -444,6 +444,35 @@ test('company registration, admin approval, recovery, and superuser reauthentica
   assert.equal(todayTaskResponse.status, 201)
   const todayTask = (await todayTaskResponse.json()).task
   assert.equal(todayTask.status, 'In Action')
+  const peerWorkerPassword = 'Peer-worker-password-123!'
+  const peerWorkerResponse = await post('/api/users', {
+    name: 'Peer Worker',
+    email: 'peer-worker@auth-workflows.test',
+    password: peerWorkerPassword,
+    role: 'worker',
+  }, adminSession)
+  assert.equal(peerWorkerResponse.status, 201)
+  const peerWorkerLogin = await post('/api/auth/login', {
+    email: 'peer-worker@auth-workflows.test',
+    password: peerWorkerPassword,
+  })
+  assert.equal(peerWorkerLogin.status, 200)
+  const peerWorkerSession = sessionFrom(peerWorkerLogin)
+  const deniedTaskRequests = [
+    ['POST', `/api/tasks/${todayTask.id}/checklists`, {}],
+    ['PATCH', `/api/tasks/${todayTask.id}/checklists/1`, {}],
+    ['POST', `/api/tasks/${todayTask.id}/clock-in`, {}],
+    ['POST', `/api/tasks/${todayTask.id}/clock-out`, {}],
+    ['POST', `/api/tasks/${todayTask.id}/photos`, {}],
+    ['POST', `/api/tasks/${todayTask.id}/parts`, {}],
+    ['POST', `/api/tasks/${todayTask.id}/signature`, {}],
+    ['POST', `/api/tasks/${todayTask.id}/checkin`, {}],
+    ['GET', `/api/tasks/${todayTask.id}/invoice`, undefined],
+  ]
+  for (const [method, route, body] of deniedTaskRequests) {
+    const response = await apiRequest(method, route, body, peerWorkerSession)
+    assert.equal(response.status, 403, `${method} ${route} should be denied`)
+  }
   const dashboardResponse = await fetch(`${baseUrl}/api/analytics/dashboard`, { headers: { cookie: adminSession } })
   const dashboard = await dashboardResponse.json()
   assert.equal(dashboardResponse.status, 200)
@@ -646,7 +675,7 @@ test('company registration, admin approval, recovery, and superuser reauthentica
   assert.equal(loginWithChangedPassword.status, 200)
 
   const ownerToken = ownerSession.slice('taskit.sid='.length)
-  const sessionStore = new Database(databasePath)
+  const sessionStore = openDatabase(databasePath)
   sessionStore.prepare('UPDATE sessions SET superuser_verified_at = ? WHERE token_hash = ?')
     .run(Date.now() - 16 * 60 * 1000, crypto.createHash('sha256').update(ownerToken).digest('hex'))
   sessionStore.close()

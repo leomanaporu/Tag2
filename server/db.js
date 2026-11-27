@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import Database from 'better-sqlite3'
+import { DatabaseSync } from 'node:sqlite'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 export const projectRoot = path.resolve(root, '..')
@@ -9,10 +9,41 @@ export const databasePath = path.resolve(projectRoot, process.env.TASKIT_DATABAS
 
 fs.mkdirSync(path.dirname(databasePath), { recursive: true })
 
-export const db = new Database(databasePath)
-db.pragma('journal_mode = WAL')
-db.pragma('foreign_keys = ON')
-db.pragma('busy_timeout = 5000')
+export const openDatabase = (dbPath, options = {}) => {
+  const database = new DatabaseSync(dbPath, options)
+  const originalPrepare = database.prepare.bind(database)
+  database.prepare = (sql) => {
+    const stmt = originalPrepare(sql)
+    Object.defineProperty(stmt, 'reader', {
+      get() {
+        return stmt.columns().length > 0
+      },
+      configurable: true,
+    })
+    return stmt
+  }
+  database.pragma = (statement) => database.prepare(`PRAGMA ${statement}`).all()
+  database.backup = async (destinationPath) => {
+    database.prepare('VACUUM INTO ?').run(destinationPath)
+  }
+  database.transaction = (fn) => (...args) => {
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn(...args)
+      database.exec('COMMIT')
+      return result
+    } catch (error) {
+      database.exec('ROLLBACK')
+      throw error
+    }
+  }
+  return database
+}
+
+export const db = openDatabase(databasePath)
+db.exec('PRAGMA journal_mode = WAL;')
+db.exec('PRAGMA foreign_keys = ON;')
+db.exec('PRAGMA busy_timeout = 5000;')
 
 const addColumnIfMissing = (table, column, definition) => {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)

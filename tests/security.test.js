@@ -1,9 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import crypto from 'node:crypto'
 import { generateBase32Secret, generateTOTP, verifyTOTP } from '../server/totp.js'
 import { db, initDb } from '../server/db.js'
-import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from '../server/sanitize.js'
+import { escapeHtml, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from '../server/sanitize.js'
 
 test('Security & Validation Test Suite', async (t) => {
   initDb()

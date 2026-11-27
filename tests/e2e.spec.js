@@ -9,7 +9,7 @@ test.describe('TaskIT E2E Automated Tests', () => {
     await expect(page.locator('button[type="submit"]')).toBeVisible()
   })
 
-  test('Public Client Portal is accessible with valid token', async ({ page, request }) => {
+  test('Public Client Portal is accessible with valid token', async ({ request }) => {
     // Check portal endpoint response
     const res = await request.get('/api/portal/invalid-token')
     expect(res.status()).toBe(404)

@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import express from 'express'
 import helmet from 'helmet'
-import rateLimit from 'express-rate-limit'
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
 import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databasePath } from './db.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
@@ -391,7 +391,7 @@ app.use((req, res, next) => {
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
-  keyGenerator: (req) => `${req.ip}:${String(req.body?.email || '').toLowerCase().trim()}`,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}:${String(req.body?.email || '').toLowerCase().trim()}`,
   message: { error: 'Too many login attempts. Please wait 15 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -1015,6 +1015,16 @@ const enrichTask = (task, currentUser) => {
   }
 }
 
+const requireTaskAccess = (req, res, next) => {
+  const task = db.prepare('SELECT assigned_to FROM tasks WHERE id = ? AND company_id = ?')
+    .get(Number(req.params.id), req.user.company_id)
+  if (!task) return res.status(404).json({ error: 'Task not found.' })
+  if (req.user.role === 'worker' && task.assigned_to && task.assigned_to !== req.user.id) {
+    return res.status(403).json({ error: 'Access denied: not assigned to this job.' })
+  }
+  next()
+}
+
 // Row-Level Security: Workers only retrieve their own assigned tasks or unassigned pool
 app.get('/api/tasks', requireAuth, (req, res) => {
   let rows
@@ -1262,7 +1272,7 @@ app.delete('/api/tasks/:id', requireAuth, requireRole('superuser', 'admin'), (re
 })
 
 // Checklists (#3)
-app.post('/api/tasks/:id/checklists', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/checklists', requireAuth, requireTaskAccess, (req, res) => {
   const taskId = Number(req.params.id)
   if (!tenantRecordExists('tasks', taskId, req.user.company_id)) {
     return res.status(404).json({ error: 'Task not found.' })
@@ -1273,7 +1283,7 @@ app.post('/api/tasks/:id/checklists', requireAuth, (req, res) => {
   res.status(201).json({ item: db.prepare('SELECT * FROM task_checklists WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
-app.patch('/api/tasks/:id/checklists/:itemId', requireAuth, (req, res) => {
+app.patch('/api/tasks/:id/checklists/:itemId', requireAuth, requireTaskAccess, (req, res) => {
   const { completed } = req.body || {}
   db.prepare('UPDATE task_checklists SET completed = ?, completed_by = ?, completed_at = ? WHERE id = ? AND task_id = ? AND company_id = ?')
     .run(completed ? 1 : 0, req.user.id, completed ? new Date().toISOString() : '', Number(req.params.itemId), Number(req.params.id), req.user.company_id)
@@ -1281,7 +1291,7 @@ app.patch('/api/tasks/:id/checklists/:itemId', requireAuth, (req, res) => {
 })
 
 // Time Tracking (#8)
-app.post('/api/tasks/:id/clock-in', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/clock-in', requireAuth, requireTaskAccess, (req, res) => {
   const taskId = Number(req.params.id)
   if (!tenantRecordExists('tasks', taskId, req.user.company_id)) {
     return res.status(404).json({ error: 'Task not found.' })
@@ -1293,7 +1303,7 @@ app.post('/api/tasks/:id/clock-in', requireAuth, (req, res) => {
   res.status(201).json({ log: db.prepare('SELECT * FROM task_time_logs WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
-app.post('/api/tasks/:id/clock-out', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/clock-out', requireAuth, requireTaskAccess, (req, res) => {
   const taskId = Number(req.params.id)
   const open = db.prepare("SELECT * FROM task_time_logs WHERE task_id = ? AND user_id = ? AND company_id = ? AND ended_at = ''").get(taskId, req.user.id, req.user.company_id)
   if (!open) return res.status(400).json({ error: 'No active timer found.' })
@@ -1305,7 +1315,7 @@ app.post('/api/tasks/:id/clock-out', requireAuth, (req, res) => {
 })
 
 // Photos & Receipts (#9, #30)
-app.post('/api/tasks/:id/photos', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/photos', requireAuth, requireTaskAccess, (req, res) => {
   const kind = ['before', 'after', 'receipt'].includes(req.body?.kind) ? req.body.kind : 'after'
   const dataUrl = sanitizeDataUrl(req.body?.data_url)
   const caption = sanitizeString(req.body?.caption, 200)
@@ -1322,7 +1332,7 @@ app.post('/api/tasks/:id/photos', requireAuth, (req, res) => {
 })
 
 // Parts used (#26)
-app.post('/api/tasks/:id/parts', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/parts', requireAuth, requireTaskAccess, (req, res) => {
   const taskId = Number(req.params.id)
   const itemName = sanitizeString(req.body?.item_name, 100)
   const quantity = sanitizeNumber(req.body?.quantity, 1, 1, 10000)
@@ -1347,7 +1357,7 @@ app.post('/api/tasks/:id/parts', requireAuth, (req, res) => {
 })
 
 // Digital Signature (#15)
-app.post('/api/tasks/:id/signature', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/signature', requireAuth, requireTaskAccess, (req, res) => {
   const signatureData = sanitizeDataUrl(req.body?.signature_data)
   const signedBy = sanitizeString(req.body?.signed_by, 100)
   if (!signatureData || !signedBy) return res.status(400).json({ error: 'Valid signature image and signer name required.' })
@@ -1357,7 +1367,7 @@ app.post('/api/tasks/:id/signature', requireAuth, (req, res) => {
 })
 
 // GPS Check-in (#22)
-app.post('/api/tasks/:id/checkin', requireAuth, (req, res) => {
+app.post('/api/tasks/:id/checkin', requireAuth, requireTaskAccess, (req, res) => {
   const lat = sanitizeNumber(req.body?.lat, 0, -90, 90)
   const lng = sanitizeNumber(req.body?.lng, 0, -180, 180)
   db.prepare('UPDATE tasks SET gps_checkin_lat = ?, gps_checkin_lng = ?, gps_checkin_at = ? WHERE id = ? AND company_id = ?')
@@ -1366,7 +1376,7 @@ app.post('/api/tasks/:id/checkin', requireAuth, (req, res) => {
 })
 
 // Printable Branded Invoice / Work Order (#28, #41) - Fully HTML escaped against XSS
-app.get('/api/tasks/:id/invoice', requireAuth, (req, res) => {
+app.get('/api/tasks/:id/invoice', requireAuth, requireTaskAccess, (req, res) => {
   const task = enrichTask(db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(Number(req.params.id), req.user.company_id), req.user)
   if (!task) return res.status(404).send('Not found')
   const settings = getSettingsMap(req.user.company_id)
