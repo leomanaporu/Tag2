@@ -49,7 +49,7 @@ export default function App() {
   const [showNewInventoryModal, setShowNewInventoryModal] = useState(false)
   
   // Auth Form
-  const [authEmail, setAuthEmail] = useState('')
+  const [authUsername, setAuthUsername] = useState('')
   const [authPassword, setAuthPassword] = useState('')
   const [authTotp, setAuthTotp] = useState('')
   const [needsTotp, setNeedsTotp] = useState(false)
@@ -57,8 +57,8 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authMode, setAuthMode] = useState('login')
-  const [registrationName, setRegistrationName] = useState('')
   const [companySerial, setCompanySerial] = useState('')
+  const [needsCompanySerial, setNeedsCompanySerial] = useState(false)
   const [superuserVerified, setSuperuserVerified] = useState(false)
   const [reauthPassword, setReauthPassword] = useState('')
   const [passwordChangeForm, setPasswordChangeForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
@@ -229,10 +229,15 @@ export default function App() {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: authEmail, password: authPassword, totpCode: authTotp }),
+        body: JSON.stringify({ username: authUsername, password: authPassword, totpCode: authTotp, ...(needsCompanySerial ? { companySerial } : {}) }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Login failed')
+      if (data.requiresCompanySerial) {
+        setNeedsCompanySerial(true)
+        setAuthNotice('Enter the company serial provided by your administrator. You will only need to do this once.')
+        return
+      }
       if (data.requires2FA) {
         setNeedsTotp(true)
         return
@@ -241,41 +246,14 @@ export default function App() {
       setSettings(data.settings || {})
       setSuperuserVerified(data.user.role !== 'superuser')
       setNeedsTotp(false)
-      setAuthEmail('')
+      setAuthUsername('')
       setAuthPassword('')
       setAuthTotp('')
+      setCompanySerial('')
+      setNeedsCompanySerial(false)
+      setAuthNotice('')
     } catch (err) {
       setAuthError(err.message)
-    } finally {
-      setAuthBusy(false)
-    }
-  }
-
-  const handleRegistration = async (event) => {
-    event.preventDefault()
-    setAuthError('')
-    setAuthNotice('')
-    setAuthBusy(true)
-    try {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: registrationName,
-          email: authEmail,
-          password: authPassword,
-          companySerial,
-        }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Registration failed.')
-      setAuthNotice(data.message)
-      setAuthPassword('')
-      setCompanySerial('')
-      setRegistrationName('')
-      setAuthMode('login')
-    } catch (error) {
-      setAuthError(error.message)
     } finally {
       setAuthBusy(false)
     }
@@ -290,7 +268,7 @@ export default function App() {
       const res = await fetch('/api/auth/password-reset-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: authEmail }),
+        body: JSON.stringify({ username: authUsername }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Could not submit the request.')
@@ -380,11 +358,7 @@ export default function App() {
 
   // --- RENDER LOGIN IF NOT LOGGED IN ---
   if (!currentUser) {
-    const authSubmit = authMode === 'register'
-      ? handleRegistration
-      : authMode === 'forgot'
-        ? handlePasswordResetRequest
-        : handleLogin
+    const authSubmit = authMode === 'forgot' ? handlePasswordResetRequest : handleLogin
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
         <div className="card" style={{ maxWidth: 420, width: '100%', padding: '40px 36px' }}>
@@ -402,38 +376,31 @@ export default function App() {
           {authNotice && <div className="alert alert-success" style={{ marginBottom: 20 }} role="status">{authNotice}</div>}
 
           <h2 style={{ margin: '0 0 20px', fontSize: '1.1rem' }}>
-            {authMode === 'register' ? 'Request a worker account' : authMode === 'forgot' ? 'Reset your password' : 'Sign in to your account'}
+            {authMode === 'forgot' ? 'Reset your password' : 'Sign in to your account'}
           </h2>
 
           <form onSubmit={authSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {authMode === 'register' && (
-              <div className="form-group">
-                <label>Full name</label>
-                <input type="text" required minLength="2" maxLength="100" value={registrationName} onChange={(event) => setRegistrationName(event.target.value)} placeholder="Jane Smith" />
-              </div>
-            )}
             <div className="form-group">
-              <label>Email address</label>
-              <input type="email" required value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} autoComplete="username" placeholder="you@company.com" />
+              <label>Username</label>
+              <input type="text" required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Your username" />
             </div>
-            {authMode !== 'forgot' && (
+            {authMode === 'login' && (
               <div className="form-group">
                 <label>Password</label>
                 <input
                   type="password"
                   required
-                  minLength={authMode === 'register' ? 12 : undefined}
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                  placeholder={authMode === 'register' ? 'At least 12 characters' : '••••••••'}
+                  autoComplete="current-password"
+                  placeholder="••••••••"
                 />
               </div>
             )}
-            {authMode === 'register' && (
+            {needsCompanySerial && authMode === 'login' && (
               <div className="form-group">
                 <label>Company serial</label>
-                <input type="text" required value={companySerial} onChange={(event) => setCompanySerial(event.target.value)} autoComplete="off" placeholder="Provided by your admin" />
+                <input type="text" required value={companySerial} onChange={(event) => setCompanySerial(event.target.value)} autoComplete="off" placeholder="Enter once on this device" />
               </div>
             )}
             {needsTotp && authMode === 'login' && (
@@ -443,7 +410,7 @@ export default function App() {
               </div>
             )}
             <button type="submit" disabled={authBusy} className="btn btn-primary btn-lg" style={{ justifyContent: 'center', marginTop: 4 }}>
-              {authBusy ? 'Please wait…' : authMode === 'register' ? 'Request account' : authMode === 'forgot' ? 'Request password help' : needsTotp ? 'Verify code' : 'Sign in'}
+              {authBusy ? 'Please wait…' : authMode === 'forgot' ? 'Request password help' : needsTotp ? 'Verify code' : needsCompanySerial ? 'Verify company serial' : 'Sign in'}
             </button>
           </form>
 
@@ -452,12 +419,9 @@ export default function App() {
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             {authMode !== 'login'
               ? <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>← Back to sign in</button>
-              : <>
-                  <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('register'); setAuthError(''); setAuthNotice('') }}>Create worker account</button>
-                  <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthNotice('') }}>Forgot password?</button>
-                </>}
+              : <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthNotice('') }}>Forgot password?</button>}
           </div>
-          {authMode === 'register' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>A company admin must approve your registration before you can sign in.</p>}
+          {authMode === 'login' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>Accounts are created by your company administrator. First sign-in requires your company serial.</p>}
           {authMode === 'forgot' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>Your admin will issue a temporary password. Superuser recovery is owner-only.</p>}
         </div>
       </div>
@@ -2367,7 +2331,7 @@ function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }
 
 function CompanyManagement() {
   const [companies, setCompanies] = useState([])
-  const [form, setForm] = useState({ companyName: '', adminName: '', adminEmail: '' })
+  const [form, setForm] = useState({ companyName: '', adminName: '', adminUsername: '', adminEmail: '' })
   const [credentials, setCredentials] = useState(null)
   const [rotatedSerial, setRotatedSerial] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -2419,7 +2383,7 @@ function CompanyManagement() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not create company.')
       setCredentials(data)
-      setForm({ companyName: '', adminName: '', adminEmail: '' })
+      setForm({ companyName: '', adminName: '', adminUsername: '', adminEmail: '' })
       await loadCompanies()
     } catch (requestError) {
       setError(requestError.message)
@@ -2459,6 +2423,7 @@ function CompanyManagement() {
       <form onSubmit={createCompany} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, alignItems: 'end' }}>
         <label>Company name<input required minLength="2" maxLength="100" value={form.companyName} onChange={(event) => setForm((value) => ({ ...value, companyName: event.target.value }))} /></label>
         <label>First admin name<input required minLength="2" maxLength="100" value={form.adminName} onChange={(event) => setForm((value) => ({ ...value, adminName: event.target.value }))} /></label>
+        <label>First admin username<input required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" value={form.adminUsername} onChange={(event) => setForm((value) => ({ ...value, adminUsername: event.target.value }))} /></label>
         <label>First admin email<input type="email" required value={form.adminEmail} onChange={(event) => setForm((value) => ({ ...value, adminEmail: event.target.value }))} /></label>
         <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Creating…' : 'Create company'}</button>
       </form>
@@ -2467,6 +2432,7 @@ function CompanyManagement() {
         <div className="card" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <strong>{credentials.company.name} is ready</strong>
           <span>Admin: {credentials.admin.name} ({credentials.admin.email})</span>
+          <span>Username: <strong>{credentials.admin.username}</strong></span>
           <label>Temporary admin password<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.temporaryPassword}</code></label>
           <label>Worker registration serial<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.serial}</code></label>
           <small style={{ color: 'var(--text-muted)' }}>These secrets are shown only now. The admin must change the temporary password at first sign-in.</small>

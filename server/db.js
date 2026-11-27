@@ -79,6 +79,8 @@ export const initDb = () => {
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
       email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      username TEXT,
+      company_serial_verified INTEGER NOT NULL DEFAULT 1,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('superuser', 'admin', 'worker')),
       active INTEGER NOT NULL DEFAULT 1,
@@ -369,6 +371,23 @@ export const initDb = () => {
   addColumnIfMissing('users', 'reset_token_expires', 'INTEGER')
   addColumnIfMissing('users', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'")
   addColumnIfMissing('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('users', 'username', 'TEXT')
+  addColumnIfMissing('users', 'company_serial_verified', 'INTEGER NOT NULL DEFAULT 1')
+
+  const usersWithoutUsername = db.prepare('SELECT id, email FROM users WHERE username IS NULL OR username = \'\'').all()
+  const usernameExists = db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id != ?')
+  const updateUsername = db.prepare('UPDATE users SET username = ? WHERE id = ?')
+  for (const user of usersWithoutUsername) {
+    const base = String(user.email || 'user').split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 24) || 'user'
+    let username = base
+    let suffix = 1
+    while (usernameExists.get(username, user.id)) {
+      username = `${base.slice(0, 24 - String(suffix).length)}${suffix}`
+      suffix += 1
+    }
+    updateUsername.run(username, user.id)
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique ON users(username COLLATE NOCASE)')
 
   addColumnIfMissing('inventory_items', 'purchased_by', "TEXT NOT NULL DEFAULT ''")
 
