@@ -3,6 +3,7 @@ import React, { useCallback, useState, useEffect } from 'react'
 const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
 const DEFAULT_TASK_DATE = new Date().toISOString().slice(0, 10)
+const DASHBOARD_TODAY = new Date().toISOString().slice(0, 10)
 
 const fetchJson = async (url, options) => {
   const response = await fetch(url, options)
@@ -30,6 +31,8 @@ export default function App() {
   const [kpis, setKpis] = useState(null)
   const [productivity, setProductivity] = useState([])
   const [todayAssignments, setTodayAssignments] = useState([])
+  const [assignmentSlide, setAssignmentSlide] = useState(0)
+  const [assignmentPaused, setAssignmentPaused] = useState(false)
   const [auditLogs, setAuditLogs] = useState([])
   const [taskPage, setTaskPage] = useState('active')
   
@@ -168,6 +171,22 @@ export default function App() {
   }, [refreshData])
 
   const selectedTaskId = selectedTask?.id
+  const openJobs = tasks.filter((task) => !['Finished', 'Cancelled'].includes(task.status))
+  const overdueJobs = openJobs
+    .filter((task) => task.date < DASHBOARD_TODAY)
+    .sort((first, second) => first.date.localeCompare(second.date))
+  const currentAssignment = todayAssignments.length
+    ? todayAssignments[assignmentSlide % todayAssignments.length]
+    : null
+
+  useEffect(() => {
+    if (activeTab !== 'dashboard' || assignmentPaused || todayAssignments.length < 2) return undefined
+    const timer = window.setInterval(() => {
+      setAssignmentSlide((current) => (current + 1) % todayAssignments.length)
+    }, 6500)
+    return () => window.clearInterval(timer)
+  }, [activeTab, assignmentPaused, todayAssignments.length])
+
   useEffect(() => {
     if (!currentUser || currentUser.must_change_password || (currentUser.role === 'superuser' && !superuserVerified)) return
     const page = selectedTaskId
@@ -352,6 +371,11 @@ export default function App() {
     } catch (error) {
       alert(error.message)
     }
+  }
+
+  const openDashboardTask = async (id) => {
+    setActiveTab('tasks')
+    await openTaskDetail(id)
   }
 
   // --- RENDER LOGIN IF NOT LOGGED IN ---
@@ -652,7 +676,17 @@ export default function App() {
       <main style={{ flex: 1, padding: '28px 32px', maxWidth: 1440, margin: '0 auto', width: '100%' }}>
         {/* DASHBOARD */}
         {activeTab === 'dashboard' && kpis && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
+          <div className="dashboard-view">
+            <header className="dashboard-intro">
+              <div>
+                <p className="dashboard-eyebrow">{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${DASHBOARD_TODAY}T12:00:00`))} <span>/</span> OPERATIONS</p>
+                <h1>Today at a glance</h1>
+                <p>Keep the day moving. See what needs attention and where the team is headed.</p>
+              </div>
+              {['superuser', 'admin'].includes(currentUser.role) && (
+                <button className="btn btn-primary" onClick={() => setActiveTab('tasks')}>View all jobs <span aria-hidden="true">↗</span></button>
+              )}
+            </header>
             <div className="grid-cols-4">
               {[
                 { label: 'Open Jobs',          value: kpis.openTasks,                              color: 'var(--text-main)', icon: '📋' },
@@ -670,28 +704,122 @@ export default function App() {
               ))}
             </div>
 
-            <div className="card">
-              <h3>Today’s Worker & Company Admin Assignments</h3>
-              <div className="table-container" style={{ marginTop: 12 }}>
-                <table>
-                  <thead>
-                    <tr><th>Worker / Admin</th><th>Customer / Company</th><th>Fee</th><th>Location</th><th>Time</th><th>Status</th></tr>
-                  </thead>
-                  <tbody>
-                    {todayAssignments.map((assignment) => (
-                      <tr key={assignment.id}>
-                        <td><strong>{assignment.assignee_name}</strong><div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'capitalize' }}>{assignment.assignee_role}</div></td>
-                        <td>{assignment.customer}</td>
-                        <td>{assignment.fee === null ? 'Not available' : `$${Number(assignment.fee).toFixed(2)}`}</td>
-                        <td>{assignment.location}</td>
-                        <td>{assignment.scheduled_start || assignment.scheduled_end ? `${assignment.scheduled_start || '—'} - ${assignment.scheduled_end || '—'}` : '—'}</td>
-                        <td><span className={`status-badge status-${assignment.status.toLowerCase().replace(/\s+/g, '-')}`}>{assignment.status}</span></td>
-                      </tr>
+            <div className="dashboard-route-grid">
+              <section className="dashboard-panel today-route-panel" aria-label="Today's job slideshow">
+                <div className="dashboard-panel-head">
+                  <div>
+                    <p className="dashboard-eyebrow">ON THE ROUTE</p>
+                    <h2>Today’s jobs</h2>
+                  </div>
+                  <div className="route-controls">
+                    <span className="route-counter">{todayAssignments.length ? `${(assignmentSlide % todayAssignments.length) + 1} / ${todayAssignments.length}` : '0 jobs'}</span>
+                    {todayAssignments.length > 1 && (
+                      <>
+                        <button className="route-control" type="button" aria-label="Previous job" onClick={() => setAssignmentSlide((current) => (current - 1 + todayAssignments.length) % todayAssignments.length)}>‹</button>
+                        <button className="route-control" type="button" aria-label={assignmentPaused ? 'Resume slideshow' : 'Pause slideshow'} onClick={() => setAssignmentPaused((paused) => !paused)}>{assignmentPaused ? '▶' : 'Ⅱ'}</button>
+                        <button className="route-control" type="button" aria-label="Next job" onClick={() => setAssignmentSlide((current) => (current + 1) % todayAssignments.length)}>›</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {currentAssignment ? (
+                  <article className="route-slide" key={currentAssignment.id}>
+                    <div className="route-slide-topline">
+                      <span className="route-stop-number">STOP {String((assignmentSlide % todayAssignments.length) + 1).padStart(2, '0')}</span>
+                      <span className={`status-badge status-${currentAssignment.status.toLowerCase().replace(/\s+/g, '-')}`}>{currentAssignment.status}</span>
+                    </div>
+                    <h3>{currentAssignment.customer}</h3>
+                    <div className="route-details">
+                      <div className="route-detail route-location">
+                        <span className="route-detail-mark" aria-hidden="true">⌖</span>
+                        <div><small>WHERE</small><strong>{currentAssignment.location || 'Location not set'}</strong></div>
+                      </div>
+                      <div className="route-detail">
+                        <span className="route-detail-mark" aria-hidden="true">◷</span>
+                        <div><small>WHEN</small><strong>{currentAssignment.scheduled_start || currentAssignment.scheduled_end ? `${currentAssignment.scheduled_start || 'Flexible'}${currentAssignment.scheduled_end ? ` – ${currentAssignment.scheduled_end}` : ''}` : 'Time not set'}</strong></div>
+                      </div>
+                      <div className="route-detail">
+                        <span className="route-detail-mark" aria-hidden="true">◎</span>
+                        <div><small>ASSIGNED TO</small><strong>{currentAssignment.assignee_name}</strong></div>
+                      </div>
+                      <div className="route-pay">
+                        <small>JOB PAY</small>
+                        <strong>{currentAssignment.fee === null ? 'Not available' : `$${Number(currentAssignment.fee).toFixed(2)}`}</strong>
+                      </div>
+                    </div>
+                    <div className="route-slide-footer">
+                      <span>Job #{currentAssignment.id}</span>
+                      <button className="btn btn-sm" type="button" onClick={() => openDashboardTask(currentAssignment.id)}>Open job <span aria-hidden="true">↗</span></button>
+                    </div>
+                  </article>
+                ) : (
+                  <div className="route-empty"><span aria-hidden="true">—</span><strong>No assigned jobs today</strong><p>New assignments will appear here as they are scheduled.</p></div>
+                )}
+                {todayAssignments.length > 1 && (
+                  <div className="route-progress" aria-label="Choose a job">
+                    {todayAssignments.map((assignment, index) => (
+                      <button key={assignment.id} type="button" aria-label={`Show job ${index + 1}`} aria-current={index === assignmentSlide % todayAssignments.length ? 'step' : undefined} onClick={() => setAssignmentSlide(index)} />
                     ))}
-                    {todayAssignments.length === 0 && <tr><td colSpan="6">No worker or company admin jobs are scheduled for today.</td></tr>}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="dashboard-panel overdue-panel" aria-label="Overdue jobs">
+                <div className="dashboard-panel-head">
+                  <div>
+                    <p className="dashboard-eyebrow">NEEDS ATTENTION</p>
+                    <h2>Overdue</h2>
+                  </div>
+                  <span className="dashboard-count dashboard-count-alert">{overdueJobs.length}</span>
+                </div>
+                {overdueJobs.length ? (
+                  <div className="dashboard-job-list">
+                    {overdueJobs.slice(0, 4).map((task) => {
+                      const daysLate = Math.max(1, Math.floor((Date.parse(`${DASHBOARD_TODAY}T00:00:00Z`) - Date.parse(`${task.date}T00:00:00Z`)) / 86_400_000))
+                      return (
+                        <button className="dashboard-job-row overdue-job-row" key={task.id} type="button" onClick={() => openDashboardTask(task.id)}>
+                          <span className="job-row-date">{daysLate}d</span>
+                          <span className="job-row-copy"><strong>{task.customer}</strong><small>{task.location || 'Location not set'}</small></span>
+                          <span className="job-row-arrow" aria-hidden="true">↗</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="dashboard-clear-state"><span aria-hidden="true">✓</span><strong>Nothing overdue</strong><small>Your open jobs are on schedule.</small></div>
+                )}
+                {overdueJobs.length > 4 && <button className="dashboard-text-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>See all {overdueJobs.length} overdue jobs</button>}
+              </section>
+            </div>
+
+            <div className="dashboard-queues">
+              <section className="dashboard-panel open-jobs-panel" aria-label="Open jobs">
+                <div className="dashboard-panel-head">
+                  <div>
+                    <p className="dashboard-eyebrow">WORK IN PROGRESS</p>
+                    <h2>Open jobs</h2>
+                  </div>
+                  <div className="queue-heading-actions">
+                    <span className="dashboard-count">{openJobs.length}</span>
+                    <button className="dashboard-text-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>All jobs <span aria-hidden="true">↗</span></button>
+                  </div>
+                </div>
+                {openJobs.length ? (
+                  <div className="open-job-grid">
+                    {openJobs.slice(0, 6).map((task) => (
+                      <button className="open-job-card" key={task.id} type="button" onClick={() => openDashboardTask(task.id)}>
+                        <span className="open-job-card-top"><span>#{task.id}</span><span className={`status-badge status-${task.status.toLowerCase().replace(/\s+/g, '-')}`}>{task.status}</span></span>
+                        <strong className="open-job-customer">{task.customer}</strong>
+                        <span className="open-job-location">{task.location || 'Location not set'}</span>
+                        <span className="open-job-card-bottom"><span>{task.date}</span><strong>{currentUser.role === 'worker' && !currentUser.can_view_billing ? 'Not available' : `$${Number(task.fee || 0).toFixed(2)}`}</strong></span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="dashboard-clear-state"><span aria-hidden="true">✓</span><strong>All caught up</strong><small>No open jobs right now.</small></div>
+                )}
+                {openJobs.length > 6 && <button className="dashboard-text-link queue-more-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>View all {openJobs.length} open jobs</button>}
+              </section>
             </div>
 
             <div className="card">
