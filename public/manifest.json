@@ -4,13 +4,18 @@
   "description": "Enterprise Field Service & Task Management",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0a0a",
-  "theme_color": "#dc2626",
+  "background_color": "#F8FAFC",
+  "theme_color": "#18181B",
   "icons": [
     {
       "src": "/favicon.svg",
       "sizes": "192x192 512x512",
       "type": "image/svg+xml"
+    },
+    {
+      "src": "/taskit-logo.jpg",
+      "sizes": "1408x768",
+      "type": "image/jpeg"
     }
   ]
 }

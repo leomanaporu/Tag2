@@ -532,12 +532,13 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
 })
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
-  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
-  const email = sanitizeEmail(req.body?.email)
+  const rawUsername = String(req.body?.username || '').trim()
+  const email = sanitizeEmail(req.body?.email) || (rawUsername.includes('@') ? sanitizeEmail(rawUsername) : '')
+  const username = sanitizeUsername(rawUsername) || usernameFromEmail(email)
   const password = String(req.body?.password || '')
   const totpCode = sanitizeString(req.body?.totpCode, 10)
 
-  if (!username || !password || password.length > 200) return res.status(400).json({ error: 'Enter a valid username and password.' })
+  if ((!username && !email) || !password || password.length > 200) return res.status(400).json({ error: 'Enter a valid username and password.' })
 
   const user = email
     ? db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ? COLLATE NOCASE').get(email)
@@ -629,9 +630,13 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 })
 
 app.post('/api/auth/password-reset-request', loginLimiter, (req, res) => {
-  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
-  if (username) {
-    const user = db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
+  const rawUsername = String(req.body?.username || '').trim()
+  const email = sanitizeEmail(req.body?.email) || (rawUsername.includes('@') ? sanitizeEmail(rawUsername) : '')
+  const username = sanitizeUsername(rawUsername) || usernameFromEmail(email)
+  if (username || email) {
+    const user = email
+      ? db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE email = ? COLLATE NOCASE').get(email)
+      : db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
     if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
       db.prepare("INSERT OR IGNORE INTO password_reset_requests (company_id, user_id) VALUES (?, ?)").run(user.company_id, user.id)
     }

@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect } from 'react'
+import taskitLogo from './assets/taskit-logo.jpg'
 
 const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
@@ -267,10 +268,14 @@ export default function App() {
     setAuthNotice('')
     setAuthBusy(true)
     try {
+      const identifier = authUsername.trim()
+      const loginPayload = identifier.includes('@')
+        ? { email: identifier, password: authPassword, totpCode: authTotp, ...(needsCompanySerial ? { companySerial } : {}) }
+        : { username: identifier, password: authPassword, totpCode: authTotp, ...(needsCompanySerial ? { companySerial } : {}) }
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: authUsername, password: authPassword, totpCode: authTotp, ...(needsCompanySerial ? { companySerial } : {}) }),
+        body: JSON.stringify(loginPayload),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Login failed')
@@ -306,10 +311,11 @@ export default function App() {
     setAuthNotice('')
     setAuthBusy(true)
     try {
+      const identifier = authUsername.trim()
       const res = await fetch('/api/auth/password-reset-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: authUsername }),
+        body: JSON.stringify(identifier.includes('@') ? { email: identifier } : { username: identifier }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Could not submit the request.')
@@ -429,11 +435,12 @@ export default function App() {
       <div className="auth-wrapper">
         <div className="card auth-card" style={{ maxWidth: 460 }}>
           {/* Brand */}
-          <div style={{ textAlign: 'center', marginBottom: 32 }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 48, height: 48, background: 'var(--brand-soft)', borderRadius: 12, marginBottom: 16 }}>
-              
-            </div>
-            <h1 style={{ color: 'var(--brand-color)', margin: '0 0 6px', fontSize: '1.75rem', letterSpacing: '-0.03em' }}>TaskIT</h1>
+          <div style={{ textAlign: 'center', marginBottom: 28 }}>
+            <img
+              src={taskitLogo}
+              alt="TaskIT"
+              style={{ height: 68, width: 'auto', maxWidth: '100%', objectFit: 'contain', borderRadius: 8, margin: '0 auto 10px', display: 'block' }}
+            />
             <p style={{ color: 'var(--text-muted)', margin: 0, fontSize: '0.9rem' }}>Field Service &amp; Operations</p>
           </div>
 
@@ -473,8 +480,8 @@ export default function App() {
               </>
             ) : (
               <div className="form-group">
-                <label htmlFor="auth-username">Username</label>
-                <input id="auth-username" type="text" required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Your username" />
+                <label htmlFor="auth-username">Username or email</label>
+                <input id="auth-username" type="text" required minLength="3" maxLength="254" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Username or email" />
               </div>
             )}
             {authMode === 'login' && (
@@ -597,14 +604,13 @@ export default function App() {
         boxShadow: 'var(--shadow-xs)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              width: 30, height: 30, background: 'var(--brand-color)', borderRadius: 8,
-              color: '#fff', fontWeight: 800, fontSize: '0.9rem',
-            }}>T</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <img
+              src={taskitLogo}
+              alt="TaskIT"
+              style={{ height: 34, width: 'auto', objectFit: 'contain', borderRadius: 6, display: 'block' }}
+            />
             <div className="workspace-heading">
-              <strong>TaskIT</strong>
               <span className={currentUser.role === 'superuser' ? 'workspace-context owner-context' : 'workspace-context'}>
                 <span>{settings.company_name || 'Active workspace'}</span>
                 <small>{currentUser.role === 'superuser' ? 'Owner workspace' : 'Active workspace'}</small>
