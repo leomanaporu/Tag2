@@ -1221,11 +1221,11 @@ function ReportView({ currentUser }) {
         </div>
         <div>
           <label htmlFor="report-subject">Subject</label>
-          <input id="report-subject" maxLength="120" required value={subject} onChange={(event) => setSubject(event.target.value)} />
+          <input id="report-subject" maxLength="120" required style={{ color: '#000' }} value={subject} onChange={(event) => setSubject(event.target.value)} />
         </div>
         <div>
           <label htmlFor="report-description">Details</label>
-          <textarea id="report-description" rows="5" maxLength="3000" required value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened, what did you expect, and how can we reproduce it?" />
+          <textarea id="report-description" rows="5" maxLength="3000" required style={{ color: '#000' }} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened, what did you expect, and how can we reproduce it?" />
         </div>
         <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Sending…' : 'Submit report'}</button>
       </form>
