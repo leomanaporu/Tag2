@@ -12,9 +12,28 @@ const fetchJson = async (url, options) => {
   return data
 }
 
+const copyText = async (value) => {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value)
+    return
+  }
+  const field = document.createElement('textarea')
+  field.value = value
+  field.setAttribute('readonly', '')
+  field.style.position = 'fixed'
+  field.style.opacity = '0'
+  document.body.append(field)
+  field.select()
+  const copied = document.execCommand('copy')
+  field.remove()
+  if (!copied) throw new Error('Clipboard access is unavailable in this browser.')
+}
+
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null)
   const [settings, setSettings] = useState({})
+  const [dataLoading, setDataLoading] = useState(false)
+  const [dataError, setDataError] = useState('')
   const [activeTab, setActiveTab] = useState('tasks')
   const [theme, setTheme] = useState(localStorage.getItem('taskit_theme') || 'dark')
   
@@ -59,12 +78,16 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false)
   const [authMode, setAuthMode] = useState('login')
   const [companySerial, setCompanySerial] = useState('')
+  const [registrationForm, setRegistrationForm] = useState({ name: '', email: '', password: '', companySerial: '' })
+  const [pendingRegistration, setPendingRegistration] = useState(null)
   const [needsCompanySerial, setNeedsCompanySerial] = useState(false)
   const [superuserVerified, setSuperuserVerified] = useState(false)
+  const [superuserConfirmedAt, setSuperuserConfirmedAt] = useState(0)
   const [reauthPassword, setReauthPassword] = useState('')
   const [passwordChangeForm, setPasswordChangeForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [passwordChangeError, setPasswordChangeError] = useState('')
   const [generatedCompanySerial, setGeneratedCompanySerial] = useState('')
+  const [confirmationClock, setConfirmationClock] = useState(0)
 
   // Offline banner
   const [, setIsOnline] = useState(navigator.onLine)
@@ -120,6 +143,8 @@ export default function App() {
   const refreshData = useCallback(async () => {
     if (!currentUser) return
     if (currentUser.must_change_password || (currentUser.role === 'superuser' && !superuserVerified)) return
+    setDataLoading(true)
+    setDataError('')
     const entities = [
       ['/api/tasks', setTasks, 'tasks'],
       ['/api/customers', setCustomers, 'customers'],
@@ -133,6 +158,7 @@ export default function App() {
         const data = await fetchJson(path)
         update(data[key] || [])
       } catch (error) {
+        setDataError(`Could not load ${key}. ${error.message}`)
         console.error(`Could not refresh ${path}:`, error)
       }
     }))
@@ -142,6 +168,7 @@ export default function App() {
       setProductivity(dashboard.productivity || [])
       setTodayAssignments(dashboard.todayAssignments || [])
     } catch (error) {
+      setDataError(`Could not load dashboard data. ${error.message}`)
       console.error('Could not refresh the analytics dashboard:', error)
     }
     if (['superuser', 'admin'].includes(currentUser.role)) {
@@ -149,6 +176,7 @@ export default function App() {
         const data = await fetchJson('/api/audit-log')
         setAuditLogs(data.logs || [])
       } catch (error) {
+        setDataError(`Could not load admin activity. ${error.message}`)
         console.error('Could not refresh the audit log:', error)
       }
     }
@@ -161,10 +189,12 @@ export default function App() {
           const data = await fetchJson(path)
           update(data.requests || [])
         } catch (error) {
+          setDataError(`Could not load admin requests. ${error.message}`)
           console.error(`Could not refresh ${path}:`, error)
         }
       }))
     }
+    setDataLoading(false)
   }, [currentUser, superuserVerified])
 
   useEffect(() => {
@@ -172,6 +202,10 @@ export default function App() {
   }, [refreshData])
 
   const selectedTaskId = selectedTask?.id
+  const pendingAdminCount = currentUser?.role === 'admin' ? workerRequests.length + passwordRequests.length : 0
+  const confirmationMinutesLeft = superuserConfirmedAt
+    ? Math.max(0, Math.ceil((15 * 60 * 1000 - (confirmationClock - superuserConfirmedAt)) / 60000))
+    : null
   const openJobs = tasks.filter((task) => !['Finished', 'Cancelled'].includes(task.status))
   const overdueJobs = openJobs
     .filter((task) => task.date < DASHBOARD_TODAY)
@@ -179,6 +213,12 @@ export default function App() {
   const currentAssignment = todayAssignments.length
     ? todayAssignments[assignmentSlide % todayAssignments.length]
     : null
+
+  useEffect(() => {
+    if (!superuserConfirmedAt) return undefined
+    const timer = window.setInterval(() => setConfirmationClock(Date.now()), 30000)
+    return () => window.clearInterval(timer)
+  }, [superuserConfirmedAt])
 
   useEffect(() => {
     if (activeTab !== 'dashboard' || assignmentPaused || todayAssignments.length < 2) return undefined
@@ -282,6 +322,28 @@ export default function App() {
     }
   }
 
+  const handleRegistration = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    setAuthBusy(true)
+    try {
+      const data = await fetchJson('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(registrationForm),
+      })
+      setPendingRegistration({ username: data.user?.username, email: registrationForm.email })
+      setRegistrationForm({ name: '', email: '', password: '', companySerial: '' })
+      setAuthNotice(data.message || 'Your request was submitted for approval.')
+      setAuthMode('pending')
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   const handleSuperuserReauth = async (event) => {
     event.preventDefault()
     setAuthError('')
@@ -295,6 +357,9 @@ export default function App() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Password confirmation failed.')
       setSuperuserVerified(true)
+      const confirmedAt = Date.now()
+      setSuperuserConfirmedAt(confirmedAt)
+      setConfirmationClock(confirmedAt)
       setReauthPassword('')
     } catch (error) {
       setAuthError(error.message)
@@ -359,10 +424,10 @@ export default function App() {
 
   // --- RENDER LOGIN IF NOT LOGGED IN ---
   if (!currentUser) {
-    const authSubmit = authMode === 'forgot' ? handlePasswordResetRequest : handleLogin
+    const authSubmit = authMode === 'forgot' ? handlePasswordResetRequest : authMode === 'join' ? handleRegistration : handleLogin
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
-        <div className="card" style={{ maxWidth: 420, width: '100%', padding: '40px 36px' }}>
+      <div className="auth-wrapper">
+        <div className="card auth-card" style={{ maxWidth: 460 }}>
           {/* Brand */}
           <div style={{ textAlign: 'center', marginBottom: 32 }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 48, height: 48, background: 'var(--brand-soft)', borderRadius: 12, marginBottom: 16 }}>
@@ -373,18 +438,45 @@ export default function App() {
           </div>
 
           {/* Alerts */}
-          {authError  && <div className="alert alert-error"  style={{ marginBottom: 20 }}>{authError}</div>}
-          {authNotice && <div className="alert alert-success" style={{ marginBottom: 20 }} role="status">{authNotice}</div>}
+          {authError && <div className="alert alert-error" style={{ marginBottom: 20 }} role="alert">{authError}</div>}
+          {authNotice && authMode !== 'pending' && <div className="alert alert-success" style={{ marginBottom: 20 }} role="status">{authNotice}</div>}
+
+          {authMode === 'pending' ? (
+            <section className="registration-pending" role="status" aria-live="polite">
+              <span className="registration-pending-mark" aria-hidden="true">✓</span>
+              <p className="dashboard-eyebrow">REQUEST RECEIVED</p>
+              <h2>Awaiting workspace approval</h2>
+              <p>{authNotice || 'Your registration request has been sent.'} A Client Admin must approve your account before you can sign in. You can close this page; no second request is needed.</p>
+              {pendingRegistration && <p className="pending-login-detail">After approval, sign in as <strong>{pendingRegistration.username}</strong> ({pendingRegistration.email}).</p>}
+              <button type="button" className="btn btn-primary" onClick={() => { setAuthMode('login'); setAuthNotice(''); setAuthError('') }}>Return to sign in</button>
+            </section>
+          ) : (
+          <>
+          {authMode !== 'forgot' && (
+            <div className="auth-tabs" role="tablist" aria-label="Account access">
+              <button type="button" role="tab" aria-selected={authMode === 'login'} className={`auth-tab ${authMode === 'login' ? 'active' : ''}`} onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>Sign In</button>
+              <button type="button" role="tab" aria-selected={authMode === 'join'} className={`auth-tab ${authMode === 'join' ? 'active' : ''}`} onClick={() => { setAuthMode('join'); setAuthError(''); setAuthNotice('') }}>Join Workspace with Serial</button>
+            </div>
+          )}
 
           <h2 style={{ margin: '0 0 20px', fontSize: '1.1rem' }}>
-            {authMode === 'forgot' ? 'Reset your password' : 'Sign in to your account'}
+            {authMode === 'forgot' ? 'Reset your password' : authMode === 'join' ? 'Request a worker account' : 'Sign in to your workspace'}
           </h2>
 
           <form className="login-form" onSubmit={authSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div className="form-group">
-              <label>Username</label>
-              <input type="text" required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Your username" />
-            </div>
+            {authMode === 'join' ? (
+              <>
+                <div className="form-group"><label htmlFor="join-name">Full name</label><input id="join-name" type="text" required maxLength="100" autoComplete="name" value={registrationForm.name} onChange={(event) => setRegistrationForm((form) => ({ ...form, name: event.target.value }))} /></div>
+                <div className="form-group"><label htmlFor="join-email">Email</label><input id="join-email" type="email" required autoComplete="email" value={registrationForm.email} onChange={(event) => setRegistrationForm((form) => ({ ...form, email: event.target.value }))} /></div>
+                <div className="form-group"><label htmlFor="join-password">Create password</label><input id="join-password" type="password" required minLength="12" maxLength="200" autoComplete="new-password" placeholder="At least 12 characters" value={registrationForm.password} onChange={(event) => setRegistrationForm((form) => ({ ...form, password: event.target.value }))} /><small className="password-hint">Use 12 or more characters. You can sign in after an admin approves your request.</small></div>
+                <div className="form-group"><label htmlFor="join-serial">Workspace registration serial</label><input id="join-serial" type="text" required maxLength="100" autoComplete="off" value={registrationForm.companySerial} onChange={(event) => setRegistrationForm((form) => ({ ...form, companySerial: event.target.value }))} /></div>
+              </>
+            ) : (
+              <div className="form-group">
+                <label htmlFor="auth-username">Username</label>
+                <input id="auth-username" type="text" required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Your username" />
+              </div>
+            )}
             {authMode === 'login' && (
               <div className="form-group">
                 <label>Password</label>
@@ -424,32 +516,35 @@ export default function App() {
               </div>
             )}
             <button type="submit" disabled={authBusy} className="btn btn-primary btn-lg" style={{ justifyContent: 'center', marginTop: 4 }}>
-              {authBusy ? 'Please wait…' : authMode === 'forgot' ? 'Request password help' : needsTotp ? 'Verify code' : needsCompanySerial ? 'Verify company serial' : 'Sign in'}
+              {authBusy ? 'Please wait…' : authMode === 'forgot' ? 'Request password help' : authMode === 'join' ? 'Submit for approval' : needsTotp ? 'Verify code' : needsCompanySerial ? 'Verify company serial' : 'Sign in'}
             </button>
           </form>
 
           <hr className="divider" style={{ margin: '20px 0' }} />
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-            {authMode !== 'login'
-              ? <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>← Back to sign in</button>
-              : <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthNotice('') }}>Forgot password?</button>}
-          </div>
-          {authMode === 'login' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>Accounts are created by your company administrator. First sign-in requires your company serial.</p>}
-          {authMode === 'forgot' && <p style={{ fontSize: '0.8rem', marginTop: 12, marginBottom: 0 }}>Your admin will issue a temporary password. Superuser recovery is owner-only.</p>}
+          {authMode === 'login' && <button type="button" className="btn btn-sm" onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthNotice('') }}>Forgot password?</button>}
+          {authMode === 'forgot' && <><button type="button" className="btn btn-sm" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>Back to sign in</button><p className="password-hint">Your Client Admin will review eligible recovery requests.</p></>}
+          {authMode === 'join' && <p className="password-hint">Your request stays pending until a Client Admin approves it. Submitting does not grant workspace access.</p>}
+          </>
+          )}
         </div>
       </div>
     )
   }
 
   if (currentUser.must_change_password) {
+    const password = passwordChangeForm.newPassword
+    const passwordCriteria = [
+      ['12 or more characters', password.length >= 12],
+      ['Uppercase and lowercase letters', /[a-z]/.test(password) && /[A-Z]/.test(password)],
+      ['At least one number', /\d/.test(password)],
+      ['At least one symbol', /[^A-Za-z0-9]/.test(password)],
+    ]
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
-        <form className="card" onSubmit={handlePasswordChange} style={{ maxWidth: 420, width: '100%', padding: '40px 36px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="auth-wrapper">
+        <form className="card auth-card" onSubmit={handlePasswordChange} style={{ maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ textAlign: 'center', marginBottom: 8 }}>
-            
             <h2 style={{ margin: '0 0 6px' }}>Choose a new password</h2>
-            <p style={{ margin: 0, fontSize: '0.9rem' }}>Your administrator issued a temporary password. Replace it to continue.</p>
+            <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-muted)' }}>This one-time password is for first access or account recovery. Replace it before entering your workspace.</p>
           </div>
           {passwordChangeError && <div className="alert alert-error" role="alert">{passwordChangeError}</div>}
           <div className="form-group">
@@ -458,34 +553,16 @@ export default function App() {
           </div>
           <div className="form-group">
             <label>New password</label>
-            <input type="password" autoComplete="new-password" placeholder="At least 12 characters" minLength="12" required value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} />
+            <input type="password" autoComplete="new-password" placeholder="At least 12 characters" minLength="12" maxLength="200" required value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} aria-describedby="password-criteria" />
+            <ul id="password-criteria" className="password-criteria" aria-live="polite">
+              {passwordCriteria.map(([label, passed]) => <li key={label} className={passed ? 'passed' : ''}><span aria-hidden="true">{passed ? '✓' : '○'}</span>{label}</li>)}
+            </ul>
           </div>
           <div className="form-group">
             <label>Confirm new password</label>
             <input type="password" autoComplete="new-password" placeholder="Repeat new password" minLength="12" required value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} />
           </div>
-          <button type="submit" className="btn btn-primary btn-lg" style={{ justifyContent: 'center' }}>Set new password</button>
-          <button type="button" className="btn" style={{ justifyContent: 'center' }} onClick={handleLogout}>Log out</button>
-        </form>
-      </div>
-    )
-  }
-
-  if (currentUser.role === 'superuser' && !superuserVerified) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)', padding: 24 }}>
-        <form className="card" onSubmit={handleSuperuserReauth} style={{ maxWidth: 400, width: '100%', padding: '40px 36px', display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ textAlign: 'center', marginBottom: 8 }}>
-            
-            <h2 style={{ margin: '0 0 6px' }}>Superuser access</h2>
-            <p style={{ margin: 0, fontSize: '0.9rem' }}>Enter the entrance password to open superuser controls.</p>
-          </div>
-          {authError && <div className="alert alert-error" role="alert">{authError}</div>}
-          <div className="form-group">
-            <label>Entrance password</label>
-            <input type="password" autoComplete="current-password" placeholder="••••••••" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
-          </div>
-          <button type="submit" disabled={authBusy} className="btn btn-primary btn-lg" style={{ justifyContent: 'center' }}>{authBusy ? 'Please wait…' : 'Enter superuser panel'}</button>
+          <button type="submit" className="btn btn-primary btn-lg" style={{ justifyContent: 'center' }} disabled={password.length < 12 || passwordChangeForm.newPassword !== passwordChangeForm.confirmPassword}>Set new password</button>
           <button type="button" className="btn" style={{ justifyContent: 'center' }} onClick={handleLogout}>Log out</button>
         </form>
       </div>
@@ -506,7 +583,7 @@ export default function App() {
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: 'var(--bg-primary)' }}>
 
       {/* ── Top Navbar ───────────────────────────────── */}
-      <header style={{
+      <header className="app-topbar" style={{
         background: 'var(--bg-surface)',
         borderBottom: '1px solid var(--border-color)',
         padding: '0 28px',
@@ -526,9 +603,13 @@ export default function App() {
               width: 30, height: 30, background: 'var(--brand-color)', borderRadius: 8,
               color: '#fff', fontWeight: 800, fontSize: '0.9rem',
             }}>T</span>
-            <span style={{ fontWeight: 700, fontSize: '1rem', letterSpacing: '-0.01em' }}>
-              {settings.company_name || 'TaskIT'}
-            </span>
+            <div className="workspace-heading">
+              <strong>TaskIT</strong>
+              <span className={currentUser.role === 'superuser' ? 'workspace-context owner-context' : 'workspace-context'}>
+                <span>{settings.company_name || 'Active workspace'}</span>
+                <small>{currentUser.role === 'superuser' ? 'Owner workspace' : 'Active workspace'}</small>
+              </span>
+            </div>
           </div>
 
           {/* Search pill */}
@@ -601,12 +682,18 @@ export default function App() {
             <span style={{ color: 'var(--text-subtle)', textTransform: 'capitalize' }}>· {currentUser.role}</span>
           </div>
 
+          {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && (
+            <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">
+              {confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}
+            </span>
+          )}
+
           <button className="btn btn-sm" onClick={handleLogout}>Sign out</button>
         </div>
       </header>
 
       {/* ── Tab Navigation ───────────────────────────── */}
-      <nav style={{
+      <nav className="app-nav" style={{
         background: 'var(--bg-surface)',
         borderBottom: '1px solid var(--border-color)',
         padding: '0 28px',
@@ -632,7 +719,8 @@ export default function App() {
               marginLeft: tab.spacer ? 'auto' : 0,
             }}
           >
-            {tab.label}
+            <span>{tab.label}</span>
+            {tab.id === 'team' && pendingAdminCount > 0 && <span className="nav-count" aria-label={`${pendingAdminCount} pending admin actions`}>{pendingAdminCount}</span>}
           </button>
         ))}
         {currentUser.role === 'superuser' && (
@@ -651,7 +739,9 @@ export default function App() {
       </nav>
 
       {/* ── Workspace ────────────────────────────────── */}
-      <main style={{ flex: 1, padding: '28px 32px', maxWidth: 1440, margin: '0 auto', width: '100%' }}>
+      <main className="app-main" style={{ flex: 1, padding: '28px 32px', maxWidth: 1440, margin: '0 auto', width: '100%' }}>
+        {dataLoading && <p className="data-status" role="status">Loading workspace data…</p>}
+        {dataError && <div className="data-error" role="alert"><span>{dataError}</span><button type="button" className="btn btn-sm" onClick={refreshData}>Retry</button></div>}
         {/* DASHBOARD */}
         {activeTab === 'dashboard' && kpis && (
           <div className="dashboard-view">
@@ -665,6 +755,7 @@ export default function App() {
                 <button className="btn btn-primary" onClick={() => setActiveTab('tasks')}>View all jobs <span aria-hidden="true">↗</span></button>
               )}
             </header>
+            {currentUser.role === 'admin' && <DashboardAdminQueues workerRequests={workerRequests} passwordRequests={passwordRequests} onRefresh={refreshData} />}
             <div className="grid-cols-4">
               {[
                 { label: 'Open Jobs',          value: kpis.openTasks,                              color: 'var(--text-main)', icon: '📋' },
@@ -1033,6 +1124,23 @@ export default function App() {
           onClose={() => setShowNewUserModal(false)}
           onCreated={() => { setShowNewUserModal(false); refreshData() }}
         />
+      )}
+
+      {currentUser.role === 'superuser' && !superuserVerified && (
+        <div className="modal-overlay sudo-overlay">
+          <form className="modal-box sudo-modal" role="dialog" aria-modal="true" aria-labelledby="sudo-title" onSubmit={handleSuperuserReauth}>
+            <p className="dashboard-eyebrow">PROTECTED CONTROLS</p>
+            <h2 id="sudo-title">Confirm superuser access</h2>
+            <p>Confirm your password to open this workspace. The server keeps this confirmation in your session.</p>
+            {authError && <div className="alert alert-error" role="alert">{authError}</div>}
+            <label htmlFor="sudo-password">Password</label>
+            <input id="sudo-password" type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
+            <div className="sudo-actions">
+              <button type="button" className="btn" onClick={handleLogout}>Sign out</button>
+              <button type="submit" disabled={authBusy} className="btn btn-primary">{authBusy ? 'Confirming…' : 'Confirm and continue'}</button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   )
@@ -1681,6 +1789,99 @@ export function QuotesView({ quotes, customers: _customers, onRefresh, onNewQuot
         </table>
       </div>
     </div>
+  )
+}
+
+function DashboardAdminQueues({ workerRequests, passwordRequests, onRefresh }) {
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busyId, setBusyId] = useState('')
+  const [temporaryCredential, setTemporaryCredential] = useState(null)
+
+  const approveRequest = async (request) => {
+    setBusyId(`worker-${request.id}`)
+    setError('')
+    setNotice('')
+    try {
+      await fetchJson(`/api/admin/worker-requests/${request.id}/approve`, { method: 'POST' })
+      setNotice(`${request.name} approved.`)
+      await onRefresh()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const issuePassword = async (request) => {
+    setBusyId(`password-${request.id}`)
+    setError('')
+    setNotice('')
+    setTemporaryCredential(null)
+    try {
+      const data = await fetchJson(`/api/admin/password-reset-requests/${request.id}/issue`, { method: 'POST' })
+      setTemporaryCredential({ name: request.name, email: request.email, password: data.temporaryPassword })
+      setNotice('Temporary password issued. Copy it now; it will not be shown again.')
+      await onRefresh()
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const copyTemporaryPassword = async () => {
+    try {
+      await copyText(temporaryCredential.password)
+      setNotice('Temporary password copied. Share it privately; it is shown only once.')
+    } catch (copyError) {
+      setError(copyError.message)
+    }
+  }
+
+  if (!workerRequests.length && !passwordRequests.length) return null
+
+  return (
+    <section className="dashboard-panel admin-action-queue" aria-label="Admin actions">
+      <div className="dashboard-panel-head">
+        <div><p className="dashboard-eyebrow">ADMIN ACTIONS</p><h2>Requests needing review</h2></div>
+        <span className="dashboard-count">{workerRequests.length + passwordRequests.length}</span>
+      </div>
+      {error && <p role="alert" className="queue-message error-message">{error}</p>}
+      {notice && <p role="status" className="queue-message">{notice}</p>}
+      <div className="admin-queue-grid">
+        {workerRequests.length > 0 && (
+          <div className="admin-queue-group">
+            <h3>Worker account requests <span>{workerRequests.length}</span></h3>
+            {workerRequests.slice(0, 4).map((request) => (
+              <div className="admin-queue-row" key={request.id}>
+                <span><strong>{request.name}</strong><small>{request.email}</small></span>
+                <button className="btn btn-sm btn-primary" type="button" disabled={Boolean(busyId)} onClick={() => approveRequest(request)}>{busyId === `worker-${request.id}` ? 'Approving…' : 'Approve'}</button>
+              </div>
+            ))}
+          </div>
+        )}
+        {passwordRequests.length > 0 && (
+          <div className="admin-queue-group">
+            <h3>Password recovery <span>{passwordRequests.length}</span></h3>
+            {passwordRequests.slice(0, 4).map((request) => (
+              <div className="admin-queue-row" key={request.id}>
+                <span><strong>{request.name}</strong><small>{request.email}</small></span>
+                <button className="btn btn-sm btn-primary" type="button" disabled={Boolean(busyId)} onClick={() => issuePassword(request)}>{busyId === `password-${request.id}` ? 'Issuing…' : 'Issue temporary password'}</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {temporaryCredential && (
+        <div className="temporary-credential" role="status">
+          <div><strong>{temporaryCredential.name}</strong><small>{temporaryCredential.email}</small></div>
+          <code>{temporaryCredential.password}</code>
+          <button type="button" className="btn btn-sm" onClick={copyTemporaryPassword}>Copy password</button>
+          <small>Shown once. The worker must replace it at sign-in.</small>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -2348,6 +2549,8 @@ function CompanyManagement() {
   const [form, setForm] = useState({ companyName: '', adminName: '', adminUsername: '', adminEmail: '' })
   const [credentials, setCredentials] = useState(null)
   const [rotatedSerial, setRotatedSerial] = useState(null)
+  const [serialRotationTarget, setSerialRotationTarget] = useState(null)
+  const [copyNotice, setCopyNotice] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -2407,7 +2610,6 @@ function CompanyManagement() {
   }
 
   const rotateSerial = async (company) => {
-    if (!window.confirm(`Rotate the worker registration serial for ${company.name}? The previous serial will stop working.`)) return
     setBusy(true)
     setError('')
     setRotatedSerial(null)
@@ -2416,10 +2618,39 @@ function CompanyManagement() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not rotate the company serial.')
       setRotatedSerial({ id: company.id, name: company.name, serial: data.serial })
+      setSerialRotationTarget(null)
     } catch (requestError) {
       setError(requestError.message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const copyCompanyInvite = async (kind, serialValue) => {
+    try {
+      if (kind === 'admin' && credentials) {
+        await copyText([
+          'TaskIT Admin Invite',
+          `App URL: ${window.location.origin}`,
+          `Company: ${credentials.company.name}`,
+          `Admin email: ${credentials.admin.email}`,
+          `Username: ${credentials.admin.username}`,
+          `One-time temporary password: ${credentials.temporaryPassword}`,
+          'This temporary password is shown only once. Change it at first sign-in.',
+        ].join('\n'))
+        setCopyNotice('Admin invite copied. The temporary password is visible only once; share it privately.')
+      }
+      if (kind === 'worker' && serialValue) {
+        await copyText([
+          'TaskIT Worker Invite',
+          `App URL: ${window.location.origin}`,
+          `Workspace registration serial: ${serialValue}`,
+          'A Client Admin must approve each worker registration.',
+        ].join('\n'))
+        setCopyNotice('Worker invite copied. Share the serial privately.')
+      }
+    } catch (copyError) {
+      setError(copyError.message)
     }
   }
 
@@ -2433,6 +2664,7 @@ function CompanyManagement() {
         </p>
       </div>
       {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
+      {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
 
       <form onSubmit={createCompany} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, alignItems: 'end' }}>
         <label>Company name<input required minLength="2" maxLength="100" value={form.companyName} onChange={(event) => setForm((value) => ({ ...value, companyName: event.target.value }))} /></label>
@@ -2449,7 +2681,11 @@ function CompanyManagement() {
           <span>Username: <strong>{credentials.admin.username}</strong></span>
           <label>Temporary admin password<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.temporaryPassword}</code></label>
           <label>Worker registration serial<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.serial}</code></label>
-          <small style={{ color: 'var(--text-muted)' }}>These secrets are shown only now. The admin must change the temporary password at first sign-in.</small>
+          <div className="invite-actions">
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => copyCompanyInvite('admin')}>Copy Admin Invite</button>
+            <button type="button" className="btn btn-sm" onClick={() => copyCompanyInvite('worker', credentials.serial)}>Copy Worker Invite</button>
+          </div>
+          <small style={{ color: 'var(--text-muted)' }}>The temporary password and serial are shown only now. The admin must change the password at first sign-in.</small>
         </div>
       )}
 
@@ -2458,6 +2694,7 @@ function CompanyManagement() {
           <strong>{rotatedSerial.name} — new worker registration serial</strong>
           <code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, marginTop: 8, background: 'var(--bg-elevated)' }}>{rotatedSerial.serial}</code>
           <small style={{ color: 'var(--text-muted)' }}>Shown only now. The previous serial is invalid.</small>
+          <button type="button" className="btn btn-sm" onClick={() => copyCompanyInvite('worker', rotatedSerial.serial)}>Copy Worker Invite</button>
         </div>
       )}
 
@@ -2470,7 +2707,7 @@ function CompanyManagement() {
                 <td>{company.name}</td>
                 <td>{company.user_count}</td>
                 <td>{company.admin_count}</td>
-                <td><button type="button" className="btn btn-sm" disabled={busy || !company.active} onClick={() => rotateSerial(company)}>Rotate serial</button></td>
+                <td><button type="button" className="btn btn-sm" disabled={busy || !company.active} onClick={() => setSerialRotationTarget(company)}>Rotate serial</button></td>
               </tr>
             ))}
             {!loading && companies.length === 0 && <tr><td colSpan="4">No companies found.</td></tr>}
@@ -2478,6 +2715,18 @@ function CompanyManagement() {
           </tbody>
         </table>
       </div>
+      {serialRotationTarget && (
+        <div className="modal-overlay" onClick={() => setSerialRotationTarget(null)}>
+          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="company-serial-dialog-title" onClick={(event) => event.stopPropagation()}>
+            <h3 id="company-serial-dialog-title">Rotate {serialRotationTarget.name}'s serial?</h3>
+            <p>The existing serial will immediately stop working for new worker registrations. Workers who already registered are not affected.</p>
+            <div className="sudo-actions">
+              <button type="button" className="btn" onClick={() => setSerialRotationTarget(null)} disabled={busy}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={() => rotateSerial(serialRotationTarget)} disabled={busy}>{busy ? 'Rotating…' : 'Rotate serial'}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -2490,6 +2739,8 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
   const [totpVerifyCode, setTotpVerifyCode] = useState('')
   const [serialError, setSerialError] = useState('')
   const [serialBusy, setSerialBusy] = useState(false)
+  const [confirmSerialRotation, setConfirmSerialRotation] = useState(false)
+  const [copyNotice, setCopyNotice] = useState('')
 
   const saveSettings = async () => {
     try {
@@ -2536,10 +2787,25 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not rotate the company serial.')
       onCompanySerialChange(data.serial)
+      setConfirmSerialRotation(false)
     } catch (error) {
       setSerialError(error.message)
     } finally {
       setSerialBusy(false)
+    }
+  }
+
+  const copyWorkspaceInvite = async () => {
+    try {
+      await copyText([
+        'TaskIT Worker Invite',
+        `App URL: ${window.location.origin}`,
+        `Workspace registration serial: ${companySerial}`,
+        'A Client Admin must approve each worker registration.',
+      ].join('\n'))
+      setCopyNotice('Worker invite copied. Share the serial privately.')
+    } catch (error) {
+      setSerialError(error.message)
     }
   }
 
@@ -2576,10 +2842,14 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
           <h3>Worker registration serial</h3>
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>Share this serial privately with workers. A company admin still has to approve each registration. Rotating it invalidates the previous serial.</p>
           {serialError && <p role="alert" style={{ color: '#ef4444' }}>{serialError}</p>}
+          {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
           {companySerial && <code style={{ overflowWrap: 'anywhere', padding: 10, background: 'var(--bg-elevated)' }}>{companySerial}</code>}
-          <button type="button" className="btn btn-primary" disabled={serialBusy} onClick={rotateCompanySerial}>
+          <div className="invite-actions">
+          <button type="button" className="btn btn-primary" disabled={serialBusy} onClick={() => companySerial ? setConfirmSerialRotation(true) : rotateCompanySerial()}>
             {serialBusy ? 'Generating…' : companySerial ? 'Rotate company serial' : 'Generate company serial'}
           </button>
+          {companySerial && <button type="button" className="btn" onClick={copyWorkspaceInvite}>Copy Worker Invite</button>}
+          </div>
           {companySerial && <small style={{ color: 'var(--text-muted)' }}>This value is shown only once in this session. Generate a new serial if it is lost.</small>}
         </div>
       )}
@@ -2631,6 +2901,18 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
                 {auditLogs.length === 0 && <tr><td colSpan={4}>No audit logs found.</td></tr>}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+      {confirmSerialRotation && (
+        <div className="modal-overlay" onClick={() => setConfirmSerialRotation(false)}>
+          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="workspace-serial-dialog-title" onClick={(event) => event.stopPropagation()}>
+            <h3 id="workspace-serial-dialog-title">Rotate the workspace serial?</h3>
+            <p>The existing serial will immediately stop working for new worker registrations. Workers who already registered are not affected.</p>
+            <div className="sudo-actions">
+              <button type="button" className="btn" onClick={() => setConfirmSerialRotation(false)} disabled={serialBusy}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={rotateCompanySerial} disabled={serialBusy}>{serialBusy ? 'Rotating…' : 'Rotate serial'}</button>
+            </div>
           </div>
         </div>
       )}

@@ -9,6 +9,8 @@
     "dev:web": "vite",
     "start": "node server/index.js",
     "setup": "node -e \"const fs=require('fs');if(!fs.existsSync('.env'))fs.copyFileSync('.env.example','.env')\" && npm install",
+    "db:backup": "node scripts/backup-db.js",
+    "superuser:reset": "node scripts/reset-superuser.js",
     "test": "node tests/run-tests.js",
     "build": "vite build",
     "lint": "oxlint",

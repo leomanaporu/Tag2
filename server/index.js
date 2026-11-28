@@ -61,12 +61,13 @@ const createUser = async ({
   createdBy = null,
   companyId = getDefaultCompanyId(),
   mustChangePassword = false,
+  companySerialVerified = true,
 }) => {
   const passwordHash = await hashPassword(password)
   return db.prepare(
      `INSERT INTO users (company_id, name, email, username, password_hash, role, created_by, must_change_password, company_serial_verified)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-    ).run(companyId, name.trim(), email.trim().toLowerCase(), username, passwordHash, role, createdBy, mustChangePassword ? 1 : 0)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(companyId, name.trim(), email.trim().toLowerCase(), username, passwordHash, role, createdBy, mustChangePassword ? 1 : 0, companySerialVerified ? 1 : 0)
 }
 
 const createTemporaryPassword = async (userId) => {
@@ -477,19 +478,70 @@ app.post('/api/auth/google', loginLimiter, async (req, res) => {
 })
 
 app.post('/api/auth/register', loginLimiter, async (req, res) => {
-  res.status(410).json({ error: 'Ask your company administrator to create your account.' })
+  const name = sanitizeString(req.body?.name, 100)
+  const email = sanitizeEmail(req.body?.email)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(email)
+  const password = String(req.body?.password || '')
+  const companySerial = sanitizeString(req.body?.companySerial, 100)
+
+  if (!name || !email || !username || password.length < 12 || password.length > 200 || !companySerial) {
+    return res.status(400).json({ error: 'Valid name, email, password, and company serial are required.' })
+  }
+  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+    return res.status(409).json({ error: 'That email or username is already in use.' })
+  }
+
+  const submittedSerialHash = crypto.createHash('sha256').update(companySerial).digest()
+  const company = db.prepare('SELECT id, serial_hash FROM companies WHERE active = 1').all()
+    .find((candidate) => {
+      const stored = Buffer.from(candidate.serial_hash || '', 'hex')
+      return stored.length === submittedSerialHash.length && crypto.timingSafeEqual(stored, submittedSerialHash)
+    })
+  if (!company) return res.status(400).json({ error: 'Company serial is not valid.' })
+
+  let uniqueUsername = username
+  if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(uniqueUsername)) {
+    let suffix = 2
+    while (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(`${uniqueUsername}${suffix}`)) suffix += 1
+    uniqueUsername = `${uniqueUsername}${suffix}`
+  }
+
+  try {
+    const info = await createUser({
+      name,
+      email,
+      username: uniqueUsername,
+      password,
+      role: 'worker',
+      companyId: company.id,
+      mustChangePassword: false,
+    })
+    db.prepare("UPDATE users SET active = 1, approval_status = 'pending', company_serial_verified = 1 WHERE id = ?")
+      .run(info.lastInsertRowid)
+    logAudit({ actorUserId: null, action: 'user.registration_requested', targetType: 'user', targetId: info.lastInsertRowid })
+    res.status(201).json({
+      message: 'Registration submitted. A company administrator must approve the account.',
+      user: { id: info.lastInsertRowid, name, email, username: uniqueUsername, role: 'worker', approval_status: 'pending' },
+    })
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'That email or username is already in use.' })
+    }
+    throw error
+  }
 })
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
-  const username = sanitizeUsername(req.body?.username)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
+  const email = sanitizeEmail(req.body?.email)
   const password = String(req.body?.password || '')
   const totpCode = sanitizeString(req.body?.totpCode, 10)
 
   if (!username || !password || password.length > 200) return res.status(400).json({ error: 'Enter a valid username and password.' })
 
-  const user = db.prepare(
-    'SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.username = ? COLLATE NOCASE',
-  ).get(username)
+  const user = email
+    ? db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ? COLLATE NOCASE').get(email)
+    : db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.username = ? COLLATE NOCASE').get(username)
   if (!user || !(await verifyPassword(password, user.password_hash))) {
     return res.status(401).json({ error: 'Invalid username or password.' })
   }
@@ -577,7 +629,7 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 })
 
 app.post('/api/auth/password-reset-request', loginLimiter, (req, res) => {
-  const username = sanitizeUsername(req.body?.username)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
   if (username) {
     const user = db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
     if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
@@ -764,7 +816,12 @@ app.post('/api/admin/companies', requireAuth, requireRole('superuser'), async (r
   const companyName = sanitizeString(req.body?.companyName, 100)
   const adminName = sanitizeString(req.body?.adminName, 100)
   const adminEmail = sanitizeEmail(req.body?.adminEmail)
-  const adminUsername = sanitizeUsername(req.body?.adminUsername) || usernameFromEmail(adminEmail)
+  let adminUsername = sanitizeUsername(req.body?.adminUsername) || usernameFromEmail(adminEmail)
+  if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(adminUsername)) {
+    let suffix = 2
+    while (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(`${adminUsername}${suffix}`)) suffix += 1
+    adminUsername = `${adminUsername}${suffix}`
+  }
   if (!companyName || companyName.length < 2 || !adminName || adminName.length < 2 || !adminEmail || !adminUsername) {
     return res.status(400).json({ error: 'Company name, administrator name, valid username, and email are required.' })
   }
@@ -786,7 +843,7 @@ app.post('/api/admin/companies', requireAuth, requireRole('superuser'), async (r
         `INSERT INTO users (
           company_id, name, email, username, password_hash, role, active, approval_status,
           must_change_password, created_by, company_serial_verified
-        ) VALUES (?, ?, ?, ?, ?, 'admin', 1, 'approved', 1, ?, 0)`,
+        ) VALUES (?, ?, ?, ?, ?, 'admin', 1, 'approved', 1, ?, 1)`,
       ).run(companyId, adminName, adminEmail, adminUsername, passwordHash, req.user.id)
       db.prepare('INSERT INTO company_settings (company_id, key, value) VALUES (?, ?, ?)')
         .run(companyId, 'company_name', companyName)
@@ -1540,7 +1597,7 @@ app.post('/api/assets', requireAuth, (req, res) => {
   res.status(201).json({ asset: db.prepare('SELECT * FROM assets WHERE id = ? AND company_id = ?').get(info.lastInsertRowid, req.user.company_id) })
 })
 
-// Public Read-Only Client Portal & Feedback (#17, #18) with rate limiting
+// Public Read-only Client Portal & Feedback (#17, #18) with rate limiting
 app.get('/api/portal/:token', publicPortalLimiter, (req, res) => {
   const token = sanitizeString(req.params.token, 64)
   const task = db.prepare('SELECT company_id, id, date, customer, location, status, priority, customer_notes, fee, payment_state, signed_by, signed_at, completed_at FROM tasks WHERE portal_token = ?')

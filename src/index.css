@@ -1240,3 +1240,384 @@ tbody tr:hover {
     transition: none;
   }
 }
+
+.workspace-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.workspace-heading > strong {
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.workspace-context {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-color);
+  line-height: 1.25;
+}
+
+.workspace-context > span {
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-context small {
+  color: var(--text-subtle);
+  font-size: 10px;
+}
+
+.owner-context {
+  border-left-color: #d97706;
+}
+
+.owner-context small {
+  color: #d97706;
+  font-weight: 600;
+}
+
+.sudo-session-indicator {
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, #059669 30%, var(--border-color));
+  border-radius: var(--radius-sm);
+  color: #059669;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sudo-session-indicator.expired {
+  border-color: color-mix(in srgb, #d97706 35%, var(--border-color));
+  color: #d97706;
+}
+
+.nav-count,
+.admin-queue-group h3 span {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #b91c1c;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-action-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.admin-queue-group h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.admin-queue-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 56px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-color);
+}
+
+.admin-queue-row > span,
+.temporary-credential > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.admin-queue-row small,
+.temporary-credential small {
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.queue-message {
+  color: #059669;
+  font-size: 12px;
+}
+
+.queue-message.error-message {
+  color: #dc2626;
+}
+
+.temporary-credential {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.temporary-credential code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.copy-toast {
+  margin: 0;
+  padding: 9px 11px;
+  border-left: 3px solid #059669;
+  background: color-mix(in srgb, #059669 9%, var(--bg-surface));
+  color: var(--text-main);
+  font-size: 12px;
+}
+
+.data-status,
+.data-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.data-error {
+  border-color: color-mix(in srgb, #dc2626 35%, var(--border-color));
+  color: #dc2626;
+}
+
+.invite-actions,
+.sudo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.registration-pending {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.registration-pending-mark {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, #059669 12%, var(--bg-surface));
+  color: #059669;
+  font-size: 21px;
+}
+
+.registration-pending h2 {
+  font-size: 21px;
+}
+
+.registration-pending > p:not(.dashboard-eyebrow),
+.sudo-modal > p:not(.dashboard-eyebrow) {
+  color: var(--text-muted);
+}
+
+.registration-pending .pending-login-detail {
+  width: 100%;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent-blue);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.password-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.password-criteria {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 10px;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.password-criteria li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.password-criteria li.passed {
+  color: #059669;
+}
+
+.sudo-overlay {
+  z-index: 80;
+  background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.sudo-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(440px, 100%);
+}
+
+.sudo-modal h2 {
+  font-size: 21px;
+}
+
+.sudo-modal input {
+  min-height: 44px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+button,
+.btn,
+.nav-item,
+input,
+select,
+textarea {
+  min-height: 44px;
+}
+
+.password-visibility-toggle {
+  min-height: 0;
+}
+
+.table-container {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 760px) {
+  .app-topbar {
+    height: auto !important;
+    min-height: 56px;
+    flex-wrap: wrap;
+    padding: 8px 14px !important;
+  }
+
+  .app-topbar > div:first-child {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    gap: 8px !important;
+  }
+
+  .app-topbar > div:last-child {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  .app-topbar > div:first-child > button {
+    min-width: 0 !important;
+  }
+
+  .app-nav {
+    padding: 0 8px !important;
+  }
+
+  .app-main {
+    padding: 18px 14px !important;
+  }
+
+  .admin-queue-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .auth-wrapper {
+    align-items: flex-start;
+    padding: 18px 12px;
+  }
+
+  .auth-card {
+    padding: 24px 18px;
+  }
+
+  .auth-tabs {
+    flex-direction: column;
+  }
+
+  .auth-tab {
+    min-height: 44px;
+    font-size: 13px;
+  }
+
+  .workspace-heading {
+    gap: 8px;
+  }
+
+  .workspace-context {
+    padding-left: 8px;
+  }
+
+  .workspace-context > span {
+    max-width: 150px;
+  }
+
+  .sudo-session-indicator {
+    width: 100%;
+    text-align: center;
+  }
+
+  .admin-queue-row,
+  .temporary-credential {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .admin-queue-row .btn,
+  .temporary-credential .btn,
+  .invite-actions .btn,
+  .sudo-actions .btn {
+    width: 100%;
+  }
+
+  .password-criteria {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  table {
+    min-width: 680px;
+  }
+}
