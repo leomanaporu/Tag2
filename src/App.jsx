@@ -1050,7 +1050,7 @@ export default function App() {
                 setSearchQuery(query)
                 if (!query.trim()) setSearchResults({ tasks: [], customers: [], users: [] })
               }}
-              style={{ width: '100%', padding: 12, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, fontSize: '1.1rem' }}
+              style={{ width: '100%', padding: 12, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, fontSize: '1.1rem', color: '#000' }}
             />
             <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
               {searchResults.tasks.length > 0 && (
@@ -2347,7 +2347,7 @@ function DatabaseInspector() {
                     {tableData && <small style={{ color: 'var(--text-muted)' }}>{tableData.total} rows · {tableData.columns.length} columns</small>}
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <input aria-label="Search table rows" placeholder="Search rows…" value={search} onChange={(event) => { beginRowsLoad(); setSearch(event.target.value); setPage(0) }} />
+                    <input aria-label="Search table rows" placeholder="Search rows…" style={{ color: '#000' }} value={search} onChange={(event) => { beginRowsLoad(); setSearch(event.target.value); setPage(0) }} />
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => { setEditorError(''); setEditor({ mode: 'add', row: {} }) }} disabled={!selectedTable || protectedTable}>Add Row</button>
                   </div>
                 </div>
@@ -2673,10 +2673,10 @@ function CompanyManagement() {
       {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
 
       <form onSubmit={createCompany} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, alignItems: 'end' }}>
-        <label>Company name<input required minLength="2" maxLength="100" value={form.companyName} onChange={(event) => setForm((value) => ({ ...value, companyName: event.target.value }))} /></label>
-        <label>First admin name<input required minLength="2" maxLength="100" value={form.adminName} onChange={(event) => setForm((value) => ({ ...value, adminName: event.target.value }))} /></label>
-        <label>First admin username<input required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" value={form.adminUsername} onChange={(event) => setForm((value) => ({ ...value, adminUsername: event.target.value }))} /></label>
-        <label>First admin email<input type="email" required value={form.adminEmail} onChange={(event) => setForm((value) => ({ ...value, adminEmail: event.target.value }))} /></label>
+        <label>Company name<input required minLength="2" maxLength="100" style={{ color: '#000' }} value={form.companyName} onChange={(event) => setForm((value) => ({ ...value, companyName: event.target.value }))} /></label>
+        <label>First admin name<input required minLength="2" maxLength="100" style={{ color: '#000' }} value={form.adminName} onChange={(event) => setForm((value) => ({ ...value, adminName: event.target.value }))} /></label>
+        <label>First admin username<input required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" style={{ color: '#000' }} value={form.adminUsername} onChange={(event) => setForm((value) => ({ ...value, adminUsername: event.target.value }))} /></label>
+        <label>First admin email<input type="email" required style={{ color: '#000' }} value={form.adminEmail} onChange={(event) => setForm((value) => ({ ...value, adminEmail: event.target.value }))} /></label>
         <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Creating…' : 'Create company'}</button>
       </form>
 
