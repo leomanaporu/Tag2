@@ -373,6 +373,10 @@ export const initDb = () => {
   addColumnIfMissing('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0')
   addColumnIfMissing('users', 'username', 'TEXT')
   addColumnIfMissing('users', 'company_serial_verified', 'INTEGER NOT NULL DEFAULT 1')
+  addColumnIfMissing('users', 'google_subject', 'TEXT')
+  addColumnIfMissing('users', 'google_email_verified', 'INTEGER NOT NULL DEFAULT 0')
+
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google_subject_unique ON users(google_subject) WHERE google_subject IS NOT NULL')
 
   const usersWithoutUsername = db.prepare('SELECT id, email FROM users WHERE username IS NULL OR username = \'\'').all()
   const usernameExists = db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id != ?')

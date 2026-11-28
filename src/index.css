@@ -350,6 +350,60 @@ code {
   margin-bottom: 14px;
 }
 
+.login-form input {
+  background: #fff;
+  color: #000;
+  -webkit-text-fill-color: #000;
+  border-color: #aaa;
+  caret-color: #000;
+}
+
+.login-form input::placeholder {
+  color: #666;
+  -webkit-text-fill-color: #666;
+  opacity: 1;
+}
+
+.login-form input:-webkit-autofill,
+.login-form input:-webkit-autofill:hover,
+.login-form input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #fff inset;
+  -webkit-text-fill-color: #000;
+  caret-color: #000;
+}
+
+.password-input-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.password-input-wrap input {
+  padding-right: 68px;
+}
+
+.password-visibility-toggle {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  width: auto;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.password-visibility-toggle:hover {
+  color: var(--text-main);
+}
+
+.password-visibility-toggle:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
 .form-label {
   font-size: 12px;
   font-weight: 500;

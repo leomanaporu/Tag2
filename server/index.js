@@ -10,6 +10,7 @@ import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databaseP
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
+import { OAuth2Client } from 'google-auth-library'
 
 const scrypt = promisify(crypto.scrypt)
 const port = Number(process.env.PORT || 3001)
@@ -425,6 +426,56 @@ const publicPortalLimiter = rateLimit({
 app.use('/api/', generalApiLimiter)
 
 // --- AUTH & SECURITY (#31 - #37) ---
+const googleClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim()
+const googleOAuth = googleClientId ? new OAuth2Client(googleClientId) : null
+
+app.post('/api/auth/google', loginLimiter, async (req, res) => {
+  if (!googleOAuth) return res.status(503).json({ error: 'Google sign-in is not configured.' })
+  const credential = String(req.body?.credential || '')
+  if (!credential || credential.length > 8192) return res.status(400).json({ error: 'A valid Google credential is required.' })
+
+  try {
+    const ticket = await googleOAuth.verifyIdToken({ idToken: credential, audience: googleClientId })
+    const payload = ticket.getPayload()
+    const googleSubject = String(payload?.sub || '')
+    const googleEmail = sanitizeEmail(payload?.email)
+    if (!googleSubject || !googleEmail || !payload?.email_verified) {
+      return res.status(401).json({ error: 'Google did not provide a verified email address.' })
+    }
+
+    let user = db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.google_subject = ?').get(googleSubject)
+    if (!user) {
+      user = db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ? COLLATE NOCASE').get(googleEmail)
+      if (!user) return res.status(403).json({ error: 'No TaskIT account matches this Gmail address. Ask your administrator to create or link your account.' })
+      db.prepare('UPDATE users SET google_subject = ?, google_email_verified = 1 WHERE id = ?').run(googleSubject, user.id)
+    }
+
+    if (!user.company_active) return res.status(403).json({ error: 'Your company workspace is unavailable.' })
+    if (!user.active) return res.status(403).json({ error: 'Account has been deactivated.' })
+    if (user.approval_status !== 'approved') return res.status(403).json({ error: 'Your account is not approved.' })
+
+    if (user.role !== 'superuser' && !user.company_serial_verified) {
+      const companySerial = sanitizeString(req.body?.companySerial, 100)
+      if (!companySerial) return res.json({ requiresCompanySerial: true })
+      const submittedSerialHash = crypto.createHash('sha256').update(companySerial).digest()
+      const storedSerialHash = Buffer.from(user.serial_hash || '', 'hex')
+      if (!user.serial_hash || storedSerialHash.length !== submittedSerialHash.length || !crypto.timingSafeEqual(storedSerialHash, submittedSerialHash)) {
+        return res.status(401).json({ error: 'Company serial is not valid.' })
+      }
+      db.prepare('UPDATE users SET company_serial_verified = 1 WHERE id = ? AND company_id = ?').run(user.id, user.company_id)
+      user.company_serial_verified = 1
+    }
+
+    const token = createSession(user.id, req)
+    setSessionCookie(res, token)
+    logAudit({ actorUserId: user.id, action: 'auth.google_login', targetType: 'user', targetId: user.id, ipAddress: req.ip })
+    res.json({ user: sanitizeUser(user), settings: getSettingsMap(user.company_id) })
+  } catch (error) {
+    console.warn('Google credential verification failed:', error.message)
+    return res.status(401).json({ error: 'Google sign-in could not be verified.' })
+  }
+})
+
 app.post('/api/auth/register', loginLimiter, async (req, res) => {
   res.status(410).json({ error: 'Ask your company administrator to create your account.' })
 })

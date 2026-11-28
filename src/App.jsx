@@ -51,6 +51,7 @@ export default function App() {
   // Auth Form
   const [authUsername, setAuthUsername] = useState('')
   const [authPassword, setAuthPassword] = useState('')
+  const [showAuthPassword, setShowAuthPassword] = useState(false)
   const [authTotp, setAuthTotp] = useState('')
   const [needsTotp, setNeedsTotp] = useState(false)
   const [authError, setAuthError] = useState('')
@@ -379,22 +380,35 @@ export default function App() {
             {authMode === 'forgot' ? 'Reset your password' : 'Sign in to your account'}
           </h2>
 
-          <form onSubmit={authSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <form className="login-form" onSubmit={authSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div className="form-group">
               <label>Username</label>
-              <input type="text" required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Your username" />
+              <input type="text" required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}" value={authUsername} onChange={(e) => setAuthUsername(e.target.value)} autoComplete="username" placeholder="Your username" />
             </div>
             {authMode === 'login' && (
               <div className="form-group">
                 <label>Password</label>
-                <input
-                  type="password"
-                  required
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  autoComplete="current-password"
-                  placeholder="••••••••"
-                />
+                <div className="password-input-wrap">
+                  <input
+                    id="auth-password"
+                    type={showAuthPassword ? 'text' : 'password'}
+                    required
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    autoComplete="current-password"
+                    placeholder="••••••••"
+                  />
+                  <button
+                    type="button"
+                    className="password-visibility-toggle"
+                    aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
+                    aria-controls="auth-password"
+                    aria-pressed={showAuthPassword}
+                    onClick={() => setShowAuthPassword((visible) => !visible)}
+                  >
+                    {showAuthPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
               </div>
             )}
             {needsCompanySerial && authMode === 'login' && (
