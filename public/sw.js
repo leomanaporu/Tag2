@@ -1,4 +1,4 @@
-const CACHE_NAME = 'taskit-cache-v1'
+const CACHE_NAME = 'taskit-cache-v2'
 const PRECACHE = ['/', '/index.html', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
@@ -18,6 +18,22 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return
   const url = new URL(event.request.url)
+
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone()
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy))
+          }
+          return response
+        })
+        .catch(async () => (await caches.match(event.request)) || caches.match('/index.html'))
+    )
+    return
+  }
+
   // Cache navigation and static assets; network-first for /api/
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
