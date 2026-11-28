@@ -556,18 +556,18 @@ export default function App() {
           {passwordChangeError && <div className="alert alert-error" role="alert">{passwordChangeError}</div>}
           <div className="form-group">
             <label>Temporary password</label>
-            <input type="password" autoComplete="current-password" placeholder="Enter temporary password" minLength="12" required value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} />
+            <input type="password" autoComplete="current-password" placeholder="Enter temporary password" minLength="12" required style={{ color: '#000' }} value={passwordChangeForm.currentPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, currentPassword: event.target.value }))} />
           </div>
           <div className="form-group">
             <label>New password</label>
-            <input type="password" autoComplete="new-password" placeholder="At least 12 characters" minLength="12" maxLength="200" required value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} aria-describedby="password-criteria" />
+            <input type="password" autoComplete="new-password" placeholder="At least 12 characters" minLength="12" maxLength="200" required style={{ color: '#000' }} value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} aria-describedby="password-criteria" />
             <ul id="password-criteria" className="password-criteria" aria-live="polite">
               {passwordCriteria.map(([label, passed]) => <li key={label} className={passed ? 'passed' : ''}><span aria-hidden="true">{passed ? '✓' : '○'}</span>{label}</li>)}
             </ul>
           </div>
           <div className="form-group">
             <label>Confirm new password</label>
-            <input type="password" autoComplete="new-password" placeholder="Repeat new password" minLength="12" required value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} />
+            <input type="password" autoComplete="new-password" placeholder="Repeat new password" minLength="12" required style={{ color: '#000' }} value={passwordChangeForm.confirmPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, confirmPassword: event.target.value }))} />
           </div>
           <button type="submit" className="btn btn-primary btn-lg" style={{ justifyContent: 'center' }} disabled={password.length < 12 || passwordChangeForm.newPassword !== passwordChangeForm.confirmPassword}>Set new password</button>
           <button type="button" className="btn" style={{ justifyContent: 'center' }} onClick={handleLogout}>Log out</button>
