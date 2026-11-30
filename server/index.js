@@ -1373,7 +1373,7 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   if (b.status && b.status !== existing.status) {
     const cust = existing.customer_id ? db.prepare('SELECT email FROM customers WHERE id = ? AND company_id = ?').get(existing.customer_id, req.user.company_id) : null
-    await sendCustomerNotification({ task: updated, event, recipientEmail: cust?.email || '' })
+    await sendCustomerNotification({ task: updated, event: `task.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`, recipientEmail: cust?.email || '' })
   }
 
   logAudit({ actorUserId: req.user.id, action: 'task.updated', targetType: 'task', targetId: taskId, details: { nextStatus, nextPriority } })

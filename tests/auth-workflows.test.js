@@ -157,6 +157,7 @@ before(async () => {
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
+  server.stderr.on('data', (chunk) => process.stderr.write(chunk))
 
   for (let attempt = 0; attempt < 60; attempt += 1) {
     if (server.exitCode !== null) throw new Error('TaskIT API exited before starting.')
@@ -475,7 +476,7 @@ test('company registration, admin approval, recovery, and superuser reauthentica
   }
   const dashboardResponse = await fetch(`${baseUrl}/api/analytics/dashboard`, { headers: { cookie: adminSession } })
   const dashboard = await dashboardResponse.json()
-  assert.equal(dashboardResponse.status, 200)
+  assert.equal(dashboardResponse.status, 200, JSON.stringify(dashboard))
   assert.ok(dashboard.todayAssignments.some((assignment) => (
     assignment.id === todayTask.id
     && assignment.assignee_name === 'Field Worker'

@@ -6,37 +6,14 @@ import HelpView from './views/HelpView.jsx'
 import ReportView from './views/ReportView.jsx'
 import InventoryView from './views/InventoryView.jsx'
 import TeamView from './views/TeamView.jsx'
+import TaskDetailView from './views/TaskDetailView.jsx'
+import SettingsView from './views/SettingsView.jsx'
+import { NewTaskModal, NewCustomerModal, NewInventoryModal, NewQuoteModal, NewUserModal } from './components/NewModals.jsx'
 
 const LazyDatabaseInspector = lazy(() => import('./views/DatabaseInspector.jsx'))
-const LazyCompanyManagement = lazy(() => import('./views/CompanyManagement.jsx'))
 
-function ViewFallback({ label = 'Loading…' }) {
+function ViewFallback({ label = 'LoadingÃ¢â‚¬Â¦' }) {
   return <section className="card view-skeleton" role="status" aria-label={label}><div className="view-skeleton-line" /><div className="view-skeleton-line short" /><div className="view-skeleton-block" /></section>
-}
-
-const STATUSES = ['In Action', 'Cancelled', 'Finished']
-const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
-const DEFAULT_TASK_DATE = new Date().toISOString().slice(0, 10)
-const DASHBOARD_TODAY = new Date().toISOString().slice(0, 10)
-
-const ICON_PATHS = {
-  dashboard: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></>,
-  tasks: <><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3 6h.01M3 12h.01M3 18h.01" /></>,
-  expenses: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z" /><path d="M4 6h13M4 18h13" /></>,
-  team: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="10" cy="7" r="4" /><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
-  reports: <><path d="M4 19V5M4 19h17" /><path d="m7 15 4-4 3 2 6-7" /></>,
-  settings: <><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z" transform="translate(-1 -1)" /></>,
-  help: <><circle cx="12" cy="12" r="9" /><path d="M9.6 9a2.5 2.5 0 1 1 4.3 1.8c-1.1 1.1-1.9 1.3-1.9 3" /><path d="M12 17h.01" /></>,
-  database: <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
-  search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></>,
-  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
-  plus: <><path d="M12 5v14M5 12h14" /></>,
-  chevron: <path d="m8 10 4 4 4-4" />,
-  close: <><path d="m6 6 12 12M18 6 6 18" /></>,
-  location: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
-  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
-  phone: <path d="M5 4h3l2 5-2 1.5a15 15 0 0 0 5.5 5.5L15 14l5 2v3c0 1.1-.9 2-2 2C10 21 3 14 3 6c0-1.1.9-2 2-2Z" />,
-  arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
 }
 
 function Icon({ name, size = 18 }) {
@@ -52,23 +29,6 @@ const fetchJson = async (url, options = {}) => {
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`)
   return data
-}
-
-const copyText = async (value) => {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(value)
-    return
-  }
-  const field = document.createElement('textarea')
-  field.value = value
-  field.setAttribute('readonly', '')
-  field.style.position = 'fixed'
-  field.style.opacity = '0'
-  document.body.append(field)
-  field.select()
-  const copied = document.execCommand('copy')
-  field.remove()
-  if (!copied) throw new Error('Clipboard access is unavailable in this browser.')
 }
 
 export default function App() {
@@ -115,11 +75,6 @@ export default function App() {
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const showToast = useToast()
   
-  // Search modal (Ctrl+F)
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [searchResults, setSearchResults] = useState({ tasks: [], customers: [], users: [] })
-  
   // Modals & form state
   const [showNewTaskModal, setShowNewTaskModal] = useState(false)
   const [showNewCustomerModal, setShowNewCustomerModal] = useState(false)
@@ -143,7 +98,6 @@ export default function App() {
   const [needsCompanySerial, setNeedsCompanySerial] = useState(false)
   const [superuserVerified, setSuperuserVerified] = useState(false)
   const [superuserConfirmedAt, setSuperuserConfirmedAt] = useState(0)
-  const [reauthPassword, setReauthPassword] = useState('')
   const [passwordChangeForm, setPasswordChangeForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [passwordChangeError, setPasswordChangeError] = useState('')
   const [generatedCompanySerial, setGeneratedCompanySerial] = useState('')
@@ -283,7 +237,7 @@ export default function App() {
     : null
   const openJobs = tasks.filter((task) => !['Finished', 'Cancelled'].includes(task.status))
   const overdueJobs = openJobs
-    .filter((task) => task.date < DASHBOARD_TODAY)
+    .filter((task) => task.date < DEFAULT_TASK_DATE)
     .sort((first, second) => first.date.localeCompare(second.date))
   const taskSummaryCards = [
     { id: 'today', label: 'Scheduled today', value: openJobs.filter((task) => task.date === taskToday).length, tone: 'scheduled' },
@@ -461,7 +415,6 @@ export default function App() {
       const confirmedAt = Date.now()
       setSuperuserConfirmedAt(confirmedAt)
       setConfirmationClock(confirmedAt)
-      setReauthPassword('')
     } catch (error) {
       setAuthError(error.message)
     } finally {
@@ -505,7 +458,6 @@ export default function App() {
       setWorkerRequests([])
       setPasswordRequests([])
       setGeneratedCompanySerial('')
-      setReauthPassword('')
     }
   }
 
@@ -567,7 +519,7 @@ export default function App() {
 
           {authMode === 'pending' ? (
             <section className="registration-pending" role="status" aria-live="polite">
-              <span className="registration-pending-mark" aria-hidden="true">✓</span>
+              <span className="registration-pending-mark" aria-hidden="true">Ã¢Å“â€œ</span>
               <p className="dashboard-eyebrow">REQUEST RECEIVED</p>
               <h2>Awaiting workspace approval</h2>
               <p>{authNotice || 'Your registration request has been sent.'} A Client Admin must approve your account before you can sign in. You can close this page; no second request is needed.</p>
@@ -612,7 +564,7 @@ export default function App() {
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
                     autoComplete="current-password"
-                    placeholder="••••••••"
+                    placeholder="Ã¢â‚¬Â¢Ã¢â‚¬Â¢Ã¢â‚¬Â¢Ã¢â‚¬Â¢Ã¢â‚¬Â¢Ã¢â‚¬Â¢Ã¢â‚¬Â¢Ã¢â‚¬Â¢"
                   />
                   <button
                     type="button"
@@ -640,7 +592,7 @@ export default function App() {
               </div>
             )}
             <button type="submit" disabled={authBusy} className="btn btn-primary btn-lg" style={{ justifyContent: 'center', marginTop: 4 }}>
-              {authBusy ? 'Please wait…' : authMode === 'forgot' ? 'Request password help' : authMode === 'join' ? 'Submit for approval' : needsTotp ? 'Verify code' : needsCompanySerial ? 'Verify company serial' : 'Sign in'}
+              {authBusy ? 'Please waitÃ¢â‚¬Â¦' : authMode === 'forgot' ? 'Request password help' : authMode === 'join' ? 'Submit for approval' : needsTotp ? 'Verify code' : needsCompanySerial ? 'Verify company serial' : 'Sign in'}
             </button>
           </form>
 
@@ -679,7 +631,7 @@ export default function App() {
             <label>New password</label>
             <input type="password" autoComplete="new-password" placeholder="At least 12 characters" minLength="12" maxLength="200" required style={{ color: '#000' }} value={passwordChangeForm.newPassword} onChange={(event) => setPasswordChangeForm((current) => ({ ...current, newPassword: event.target.value }))} aria-describedby="password-criteria" />
             <ul id="password-criteria" className="password-criteria" aria-live="polite">
-              {passwordCriteria.map(([label, passed]) => <li key={label} className={passed ? 'passed' : ''}><span aria-hidden="true">{passed ? '✓' : '○'}</span>{label}</li>)}
+              {passwordCriteria.map(([label, passed]) => <li key={label} className={passed ? 'passed' : ''}><span aria-hidden="true">{passed ? 'Ã¢Å“â€œ' : 'Ã¢â€”â€¹'}</span>{label}</li>)}
             </ul>
           </div>
           <div className="form-group">
@@ -723,12 +675,12 @@ export default function App() {
             <span className="account-name"><strong>{currentUser.name}</strong><small>{currentUser.role}</small></span>
             <Icon name="chevron" size={16} />
           </button>
-          <span className="sync-indicator" aria-live="polite">{!isOnline ? 'Offline' : dataLoading ? 'Syncing…' : lastSyncedAt ? `Synced ${syncAgeMinutes}m ago` : 'Not synced yet'}</span>
+          <span className="sync-indicator" aria-live="polite">{!isOnline ? 'Offline' : dataLoading ? 'SyncingÃ¢â‚¬Â¦' : lastSyncedAt ? `Synced ${syncAgeMinutes}m ago` : 'Not synced yet'}</span>
           {userMenuOpen && <div className="user-menu">
             <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('settings') }}><Icon name="settings" size={16} />Settings</button>
             <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('help') }}><Icon name="help" size={16} />Help &amp; workflows</button>
             {currentUser.role === 'superuser' && <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('database') }}><Icon name="database" size={16} />Database</button>}
-            {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
+            {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed Ã‚Â· ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
             <button type="button" onClick={handleLogout}>Sign out</button>
           </div>}
         </div>
@@ -754,35 +706,34 @@ export default function App() {
               <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('settings') }}>Settings</button>
               <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('help') }}>Help &amp; workflows</button>
               {currentUser.role === 'superuser' && <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('database') }}>Database</button>}
-              {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
+              {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed Ã‚Â· ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
               <button type="button" onClick={handleLogout}>Sign out</button>
             </div>}
           </div>
         </header>
 
       <main className="app-main">
-        {dataLoading && <p className="data-status" role="status">Loading workspace data…</p>}
+        {dataLoading && <p className="data-status" role="status">Loading workspace dataÃ¢â‚¬Â¦</p>}
         {dataError && <div className="data-error" role="alert"><span>{dataError}</span><button type="button" className="btn btn-sm" onClick={refreshData}>Retry</button></div>}
         {/* DASHBOARD */}
         {activeTab === 'dashboard' && kpis && (
           <div className="dashboard-view">
             <header className="dashboard-intro">
               <div>
-                <p className="dashboard-eyebrow">{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${DASHBOARD_TODAY}T12:00:00`))} <span>/</span> OPERATIONS</p>
+                <p className="dashboard-eyebrow">{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${DEFAULT_TASK_DATE}T12:00:00`))} <span>/</span> OPERATIONS</p>
                 <h1>Today at a glance</h1>
                 <p>Keep the day moving. See what needs attention and where the team is headed.</p>
               </div>
               {['superuser', 'admin'].includes(currentUser.role) && (
-                <button className="btn btn-primary" onClick={() => setActiveTab('tasks')}>View all jobs <span aria-hidden="true">↗</span></button>
+                <button className="btn btn-primary" onClick={() => setActiveTab('tasks')}>View all jobs <span aria-hidden="true">Ã¢â€ â€”</span></button>
               )}
             </header>
-            {currentUser.role === 'admin' && <DashboardAdminQueues workerRequests={workerRequests} passwordRequests={passwordRequests} onRefresh={refreshData} />}
             <div className="grid-cols-4">
               {[
-                { label: 'Open Jobs',          value: kpis.openTasks,                              color: 'var(--text-main)', icon: '📋' },
-                { label: 'Overdue Tasks',       value: kpis.overdueTasks,                           color: '#DC2626',          icon: '⚠️' },
-                { label: "Today's Completions", value: kpis.todayCompletions,                       color: '#059669',          icon: '✅' },
-                { label: 'Month Revenue',       value: `$${Number(kpis.monthlyRevenue).toFixed(2)}`,color: 'var(--text-main)', icon: '💰' },
+                { label: 'Open Jobs',          value: kpis.openTasks,                              color: 'var(--text-main)', icon: 'Ã°Å¸â€œâ€¹' },
+                { label: 'Overdue Tasks',       value: kpis.overdueTasks,                           color: '#DC2626',          icon: 'Ã¢Å¡Â Ã¯Â¸Â' },
+                { label: "Today's Completions", value: kpis.todayCompletions,                       color: '#059669',          icon: 'Ã¢Å“â€¦' },
+                { label: 'Month Revenue',       value: `$${Number(kpis.monthlyRevenue).toFixed(2)}`,color: 'var(--text-main)', icon: 'Ã°Å¸â€™Â°' },
               ].map((kpi) => (
                 <div key={kpi.label} className="stat-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -799,15 +750,15 @@ export default function App() {
                 <div className="dashboard-panel-head">
                   <div>
                     <p className="dashboard-eyebrow">ON THE ROUTE</p>
-                    <h2>Today’s jobs</h2>
+                    <h2>TodayÃ¢â‚¬â„¢s jobs</h2>
                   </div>
                   <div className="route-controls">
                     <span className="route-counter">{todayAssignments.length ? `${(assignmentSlide % todayAssignments.length) + 1} / ${todayAssignments.length}` : '0 jobs'}</span>
                     {todayAssignments.length > 1 && (
                       <>
-                        <button className="route-control" type="button" aria-label="Previous job" onClick={() => setAssignmentSlide((current) => (current - 1 + todayAssignments.length) % todayAssignments.length)}>‹</button>
-                        <button className="route-control" type="button" aria-label={assignmentPaused ? 'Resume slideshow' : 'Pause slideshow'} onClick={() => setAssignmentPaused((paused) => !paused)}>{assignmentPaused ? '▶' : 'Ⅱ'}</button>
-                        <button className="route-control" type="button" aria-label="Next job" onClick={() => setAssignmentSlide((current) => (current + 1) % todayAssignments.length)}>›</button>
+                        <button className="route-control" type="button" aria-label="Previous job" onClick={() => setAssignmentSlide((current) => (current - 1 + todayAssignments.length) % todayAssignments.length)}>Ã¢â‚¬Â¹</button>
+                        <button className="route-control" type="button" aria-label={assignmentPaused ? 'Resume slideshow' : 'Pause slideshow'} onClick={() => setAssignmentPaused((paused) => !paused)}>{assignmentPaused ? 'Ã¢â€“Â¶' : 'Ã¢â€¦Â¡'}</button>
+                        <button className="route-control" type="button" aria-label="Next job" onClick={() => setAssignmentSlide((current) => (current + 1) % todayAssignments.length)}>Ã¢â‚¬Âº</button>
                       </>
                     )}
                   </div>
@@ -821,15 +772,15 @@ export default function App() {
                     <h3>{currentAssignment.customer}</h3>
                     <div className="route-details">
                       <div className="route-detail route-location">
-                        <span className="route-detail-mark" aria-hidden="true">⌖</span>
+                        <span className="route-detail-mark" aria-hidden="true">Ã¢Å’â€“</span>
                         <div><small>WHERE</small><strong>{currentAssignment.location || 'Location not set'}</strong></div>
                       </div>
                       <div className="route-detail">
-                        <span className="route-detail-mark" aria-hidden="true">◷</span>
-                        <div><small>WHEN</small><strong>{currentAssignment.scheduled_start || currentAssignment.scheduled_end ? `${currentAssignment.scheduled_start || 'Flexible'}${currentAssignment.scheduled_end ? ` – ${currentAssignment.scheduled_end}` : ''}` : 'Time not set'}</strong></div>
+                        <span className="route-detail-mark" aria-hidden="true">Ã¢â€”Â·</span>
+                        <div><small>WHEN</small><strong>{currentAssignment.scheduled_start || currentAssignment.scheduled_end ? `${currentAssignment.scheduled_start || 'Flexible'}${currentAssignment.scheduled_end ? ` Ã¢â‚¬â€œ ${currentAssignment.scheduled_end}` : ''}` : 'Time not set'}</strong></div>
                       </div>
                       <div className="route-detail">
-                        <span className="route-detail-mark" aria-hidden="true">◎</span>
+                        <span className="route-detail-mark" aria-hidden="true">Ã¢â€”Å½</span>
                         <div><small>ASSIGNED TO</small><strong>{currentAssignment.assignee_name}</strong></div>
                       </div>
                       <div className="route-pay">
@@ -839,11 +790,11 @@ export default function App() {
                     </div>
                     <div className="route-slide-footer">
                       <span>Job #{currentAssignment.id}</span>
-                      <button className="btn btn-sm" type="button" onClick={() => openDashboardTask(currentAssignment.id)}>Open job <span aria-hidden="true">↗</span></button>
+                      <button className="btn btn-sm" type="button" onClick={() => openDashboardTask(currentAssignment.id)}>Open job <span aria-hidden="true">Ã¢â€ â€”</span></button>
                     </div>
                   </article>
                 ) : (
-                  <div className="route-empty"><span aria-hidden="true">—</span><strong>No assigned jobs today</strong><p>New assignments will appear here as they are scheduled.</p></div>
+                  <div className="route-empty"><span aria-hidden="true">Ã¢â‚¬â€</span><strong>No assigned jobs today</strong><p>New assignments will appear here as they are scheduled.</p></div>
                 )}
                 {todayAssignments.length > 1 && (
                   <div className="route-progress" aria-label="Choose a job">
@@ -865,18 +816,18 @@ export default function App() {
                 {overdueJobs.length ? (
                   <div className="dashboard-job-list">
                     {overdueJobs.slice(0, 4).map((task) => {
-                      const daysLate = Math.max(1, Math.floor((Date.parse(`${DASHBOARD_TODAY}T00:00:00Z`) - Date.parse(`${task.date}T00:00:00Z`)) / 86_400_000))
+                      const daysLate = Math.max(1, Math.floor((Date.parse(`${DEFAULT_TASK_DATE}T00:00:00Z`) - Date.parse(`${task.date}T00:00:00Z`)) / 86_400_000))
                       return (
                         <button className="dashboard-job-row overdue-job-row" key={task.id} type="button" onClick={() => openDashboardTask(task.id)}>
                           <span className="job-row-date">{daysLate}d</span>
                           <span className="job-row-copy"><strong>{task.customer}</strong><small>{task.location || 'Location not set'}</small></span>
-                          <span className="job-row-arrow" aria-hidden="true">↗</span>
+                          <span className="job-row-arrow" aria-hidden="true">Ã¢â€ â€”</span>
                         </button>
                       )
                     })}
                   </div>
                 ) : (
-                  <div className="dashboard-clear-state"><span aria-hidden="true">✓</span><strong>Nothing overdue</strong><small>Your open jobs are on schedule.</small></div>
+                  <div className="dashboard-clear-state"><span aria-hidden="true">Ã¢Å“â€œ</span><strong>Nothing overdue</strong><small>Your open jobs are on schedule.</small></div>
                 )}
                 {overdueJobs.length > 4 && <button className="dashboard-text-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>See all {overdueJobs.length} overdue jobs</button>}
               </section>
@@ -891,7 +842,7 @@ export default function App() {
                   </div>
                   <div className="queue-heading-actions">
                     <span className="dashboard-count">{openJobs.length}</span>
-                    <button className="dashboard-text-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>All jobs <span aria-hidden="true">↗</span></button>
+                    <button className="dashboard-text-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>All jobs <span aria-hidden="true">Ã¢â€ â€”</span></button>
                   </div>
                 </div>
                 {openJobs.length ? (
@@ -906,7 +857,7 @@ export default function App() {
                     ))}
                   </div>
                 ) : (
-                  <div className="dashboard-clear-state"><span aria-hidden="true">✓</span><strong>All caught up</strong><small>No open jobs right now.</small></div>
+                  <div className="dashboard-clear-state"><span aria-hidden="true">Ã¢Å“â€œ</span><strong>All caught up</strong><small>No open jobs right now.</small></div>
                 )}
                 {openJobs.length > 6 && <button className="dashboard-text-link queue-more-link" type="button" onClick={() => { setTaskPage('active'); setActiveTab('tasks') }}>View all {openJobs.length} open jobs</button>}
               </section>
@@ -1009,10 +960,10 @@ export default function App() {
                             const overdue = task.status !== 'Finished' && task.status !== 'Cancelled' && task.date < taskToday
                             const statusLabel = task.status === 'Finished' ? 'Finished' : task.status === 'Cancelled' ? 'Cancelled' : overdue ? 'Overdue' : task.status === 'In Action' ? 'In progress' : !task.assigned_to && !task.assignee ? 'Needs technician' : 'Scheduled'
                             const statusTone = statusLabel === 'Overdue' ? 'overdue' : statusLabel === 'In progress' ? 'progress' : statusLabel === 'Needs technician' ? 'technician' : statusLabel === 'Cancelled' ? 'cancelled' : 'done'
-                            const time = task.scheduled_start || task.scheduled_end ? `${task.scheduled_start || 'Flexible'}${task.scheduled_end ? ` – ${task.scheduled_end}` : ''}` : 'Time not set'
+                            const time = task.scheduled_start || task.scheduled_end ? `${task.scheduled_start || 'Flexible'}${task.scheduled_end ? ` Ã¢â‚¬â€œ ${task.scheduled_end}` : ''}` : 'Time not set'
                             return <tr key={task.id} data-task-id={task.id} tabIndex={0} aria-selected={selectedRowId === task.id} className={`${selectedRowId === task.id ? 'is-selected' : ''} ${task.priority === 'Urgent' ? 'is-urgent' : task.priority === 'High' ? 'is-high-priority' : ''}`} onClick={() => selectTaskRow(task)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectTaskRow(task) } }}>
                               <td><strong>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))}</strong><small>{time}</small></td>
-                              <td><span className={`task-status status-${statusTone}`}><i />{task.priority === 'Urgent' && statusLabel !== 'Overdue' ? `Urgent · ${statusLabel}` : statusLabel}</span></td>
+                              <td><span className={`task-status status-${statusTone}`}><i />{task.priority === 'Urgent' && statusLabel !== 'Overdue' ? `Urgent Ã‚Â· ${statusLabel}` : statusLabel}</span></td>
                               <td className="customer-cell"><strong>{task.customer}</strong><small>{task.location || 'Address not provided'}</small></td>
                               <td>{task.assignee?.name || task.assignee_name || 'Unassigned'}</td>
                               <td className="fee-cell">{currentUser.role === 'worker' && !currentUser.can_view_billing ? 'Not available' : `$${Number(task.fee || 0).toFixed(2)}`}</td>
@@ -1027,7 +978,7 @@ export default function App() {
                         const statusLabel = task.status === 'Finished' ? 'Finished' : task.status === 'Cancelled' ? 'Cancelled' : overdue ? 'Overdue' : task.status === 'In Action' ? 'In progress' : !task.assigned_to && !task.assignee ? 'Needs technician' : 'Scheduled'
                         const statusTone = statusLabel === 'Overdue' ? 'overdue' : statusLabel === 'In progress' ? 'progress' : statusLabel === 'Needs technician' ? 'technician' : statusLabel === 'Cancelled' ? 'cancelled' : 'done'
                         return <button type="button" key={task.id} className={`task-mobile-card ${selectedRowId === task.id ? 'is-selected' : ''} ${task.priority === 'Urgent' ? 'is-urgent' : ''}`} onClick={() => selectTaskRow(task)}>
-                          <span className="mobile-task-top"><span>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))} · {task.scheduled_start || 'Time not set'}</span><span className={`task-status status-${statusTone}`}><i />{task.priority === 'Urgent' && statusLabel !== 'Overdue' ? `Urgent · ${statusLabel}` : statusLabel}</span></span>
+                          <span className="mobile-task-top"><span>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))} Ã‚Â· {task.scheduled_start || 'Time not set'}</span><span className={`task-status status-${statusTone}`}><i />{task.priority === 'Urgent' && statusLabel !== 'Overdue' ? `Urgent Ã‚Â· ${statusLabel}` : statusLabel}</span></span>
                           <strong>{task.customer}</strong><small>{task.location || 'Address not provided'}</small>
                           <span className="mobile-task-bottom"><span>{task.assignee?.name || task.assignee_name || 'Unassigned'}</span><strong>{currentUser.role === 'worker' && !currentUser.can_view_billing ? 'Not available' : `$${Number(task.fee || 0).toFixed(2)}`}</strong></span>
                         </button>
@@ -1043,15 +994,17 @@ export default function App() {
                   <header className="detail-panel-header"><span className={`task-status status-${selectedRow.status === 'Finished' ? 'done' : selectedRow.status === 'Cancelled' ? 'cancelled' : selectedRow.date < taskToday ? 'overdue' : selectedRow.status === 'In Action' ? 'progress' : selectedRow.assigned_to || selectedRow.assignee ? 'done' : 'technician'}`}><i />{selectedRow.status === 'Finished' ? 'Finished' : selectedRow.status === 'Cancelled' ? 'Cancelled' : selectedRow.date < taskToday ? 'Overdue' : selectedRow.status === 'In Action' ? 'In progress' : selectedRow.assigned_to || selectedRow.assignee ? 'Scheduled' : 'Needs technician'}</span><button type="button" className="icon-button" aria-label="Close task details" onClick={() => setSelectedRowId(null)}><Icon name="close" /></button></header>
                   <h2 id="task-detail-title">{selectedRow.customer}</h2>
                   <p className="detail-address"><Icon name="location" size={16} />{selectedRow.location || 'Address not provided'}</p>
-                  <p className="detail-time"><Icon name="clock" size={16} />{new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(`${selectedRow.date}T12:00:00`))} · {selectedRow.scheduled_start || 'Time not set'}{selectedRow.scheduled_end ? ` – ${selectedRow.scheduled_end}` : ''}</p>
+                  <p className="detail-time"><Icon name="clock" size={16} />{new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(`${selectedRow.date}T12:00:00`))} Ã‚Â· {selectedRow.scheduled_start || 'Time not set'}{selectedRow.scheduled_end ? ` Ã¢â‚¬â€œ ${selectedRow.scheduled_end}` : ''}</p>
                   <ol className="task-progress-list" aria-label="Task progress">
                     {['Created', 'Waiting for technician', 'On the way', 'Finished and paid'].map((step, index) => {
                       const completedIndex = selectedRow.status === 'Finished' ? 3 : selectedRow.status === 'In Action' ? 2 : selectedRow.assigned_to || selectedRow.assignee ? 1 : 0
-                      return <li key={step} className={index <= completedIndex ? 'complete' : ''}><span className="progress-step-mark">{index <= completedIndex ? '✓' : ''}</span><span>{step}</span></li>
+                      return <li key={step} className={index <= completedIndex ? 'complete' : ''}><span className="progress-step-mark">{index <= completedIndex ? 'Ã¢Å“â€œ' : ''}</span><span>{step}</span></li>
                     })}
                   </ol>
                   {taskActionError && <p className="task-action-error" role="alert">{taskActionError}</p>}
-                  {['admin', 'superuser'].includes(currentUser.role) && selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <form className="assign-form" onSubmit={async (event) => { event.preventDefault(); if (!assignmentValue) return; if (await updateTaskFields(selectedRow.id, { assigned_to: Number(assignmentValue) })) setSelectedRowId(selectedRow.id) }}><label htmlFor="assign-technician">Assign technician</label><select id="assign-technician" value={assignmentValue} onChange={(event) => setAssignmentValue(event.target.value)}><option value="">Choose a technician</option>{users.filter((user) => user.role === 'worker' && user.active).map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select><button type="submit" className="btn btn-primary">Assign technician</button></form>}
+                  {['admin', 'superuser'].includes(currentUser.role) && selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <form className="assign-form" onSubmit={async (event) => { event.preventDefault(); if (!assignmentValue) return; if (await updateTaskFields(selectedRow.id, { assigned_to: Number(assignmentValue) })) setSelectedRowId(selectedRow.id) }}><label htmlFor="assign-technician">Assign technician</label><select id="assign-technician" value={assignmentValue} onChange={(event) => setAssignmentValue(event.target.value)}><option value="">Choose a technician</option>
+                          {users.filter((user) => user.role === 'worker' && user.active).map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+                        </select><button type="submit" className="btn btn-primary">Assign technician</button></form>}
                   <div className="detail-action-row">
                     {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && (
                       <button
@@ -1120,6 +1073,8 @@ export default function App() {
         )}
       </main>
 
+      </div>
+
       <nav className="mobile-navigation" aria-label="Mobile navigation">
         {navigation.filter((item) => ['dashboard', 'tasks', 'inventory', 'team'].includes(item.id)).map((item) => <button key={item.id} type="button" className={activeTab === item.id ? 'active' : ''} aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => { setActiveTab(item.id); setSelectedTask(null); setSelectedRowId(null); setMobileMoreOpen(false) }}><Icon name={item.icon} size={18} /><span>{item.label}</span></button>)}
         <button type="button" className={mobileMoreOpen ? 'active' : ''} aria-expanded={mobileMoreOpen} aria-haspopup="dialog" onClick={() => setMobileMoreOpen((open) => !open)}><Icon name="settings" size={18} /><span>More</span></button>
@@ -1133,7 +1088,16 @@ export default function App() {
             <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('report'); setSelectedTask(null) }}><Icon name="reports" /><span>Reports</span></button>
             <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('settings'); setSelectedTask(null) }}><Icon name="settings" /><span>Settings</span></button>
             <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('help'); setSelectedTask(null) }}><Icon name="help" /><span>Help &amp; workflows</span></button>
-            {currentUser.role === 'superuser' && <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('database'); setSelectedTask(null) }}><Icon name="database" /><span>Database</span></button>}
+            {currentUser.role === 'superuser' && (
+
+              <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('database'); setSelectedTask(null) }}>
+                <Icon name="database" /><span>Database</span>
+              </button>
+            )}
+           
+              </button>
+            )}
+           
             <div className="mobile-theme-row"><span>Theme</span><div className="segmented-control compact-theme-control" role="group" aria-label="Theme">
               {[['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']].map(([value, label]) => <button key={value} type="button" aria-pressed={theme === value} className={theme === value ? 'selected' : ''} onClick={() => setTheme(value)}>{label}</button>)}
             </div></div>
@@ -1141,1788 +1105,12 @@ export default function App() {
           </aside>
         </>
       )}
-    </div>
-  )
-}
 
-// --- SUBVIEWS & COMPONENTS ---
-
-function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) {
-  const showToast = useToast()
-  const [newChecklist, setNewChecklist] = useState('')
-  const activeTimer = task.time_logs?.find((log) => !log.ended_at)
-  const [signerName, setSignerName] = useState('')
-  const [partName, setPartName] = useState('')
-  const [partQty, setPartQty] = useState(1)
-  const [partPrice, setPartPrice] = useState(0)
-
-  const submitTaskRequest = async (url, options) => {
-    try {
-      await fetchJson(url, options)
-      await onRefresh()
-      return true
-    } catch (error) {
-      showToast(error.message, 'error')
-      return false
-    }
-  }
-
-  // Status transitions
-  const updateStatus = async (status) => {
-    await submitTaskRequest(`/api/tasks/${task.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    })
-  }
-
-  // SOP Checklist
-  const addChecklistItem = async () => {
-    if (!newChecklist.trim()) return
-    const saved = await submitTaskRequest(`/api/tasks/${task.id}/checklists`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: newChecklist }),
-    })
-    if (saved) setNewChecklist('')
-  }
-
-  const toggleChecklist = async (itemId, completed) => {
-    await submitTaskRequest(`/api/tasks/${task.id}/checklists/${itemId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ completed: !completed }),
-    })
-  }
-
-  // Clock In / Out
-  const clockIn = async () => {
-    await submitTaskRequest(`/api/tasks/${task.id}/clock-in`, { method: 'POST' })
-  }
-  const clockOut = async () => {
-    await submitTaskRequest(`/api/tasks/${task.id}/clock-out`, { method: 'POST' })
-  }
-
-  // GPS Check-in
-  const captureGps = () => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(async (pos) => {
-        const saved = await submitTaskRequest(`/api/tasks/${task.id}/checkin`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-        })
-        if (saved) showToast('GPS Coordinates logged!', 'success')
-      }, (error) => showToast(error.message, 'error'))
-    }
-  }
-
-  // Camera / Photo Upload
-  const handlePhotoUpload = (e, kind = 'after') => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = async () => {
-      await submitTaskRequest(`/api/tasks/${task.id}/photos`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, data_url: reader.result, caption: file.name }),
-      })
-    }
-    reader.onerror = () => showToast('Could not read the selected image.', 'error')
-    reader.readAsDataURL(file)
-  }
-
-  // Add Part
-  const addPart = async () => {
-    if (!partName) return
-    const saved = await submitTaskRequest(`/api/tasks/${task.id}/parts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item_name: partName, quantity: partQty, unit_price: partPrice }),
-    })
-    if (saved) setPartName('')
-  }
-
-  // Digital Signature
-  const saveSignature = async () => {
-    if (!signerName) return showToast('Please enter customer signer name', 'error')
-    // Generate simple data SVG signature if canvas not present
-    const canvas = document.getElementById('sig-canvas')
-    const dataUrl = canvas ? canvas.toDataURL() : 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><text y="35" font-family="cursive" font-size="24">' + encodeURIComponent(signerName) + '</text></svg>'
-    const saved = await submitTaskRequest(`/api/tasks/${task.id}/signature`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ signature_data: dataUrl, signed_by: signerName }),
-    })
-    if (saved) showToast('Signature captured!', 'success')
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <button className="btn" onClick={onBack}>← Back to Task List</button>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <a href={`/api/tasks/${task.id}/invoice`} target="_blank" rel="noreferrer" className="btn btn-sm">🖨️ Print Work Order / Invoice</a>
-          <button className="btn btn-sm" onClick={captureGps}>GPS Check-In</button>
-        </div>
-      </div>
-
-      <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16 }}>
-        <div>
-          <h2>Job #{task.id}: {task.customer}</h2>
-          <p style={{ color: 'var(--text-muted)' }}>{task.location}</p>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
-            <span className={`badge badge-${task.priority.toLowerCase()}`}>{task.priority}</span>
-            <span className={`status-badge status-${task.status.toLowerCase().replace(/\s+/g, '-')}`}>{task.status}</span>
-            <span>Fee: ${Number(task.fee).toFixed(2)}</span>
-            <span>Assignee: {task.assignee?.name || 'Unassigned'}</span>
-          </div>
-        </div>
-
-        {/* Status controls */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxWidth: 450 }}>
-          {STATUSES.map((st) => (
-            <button
-              key={st}
-              className={`btn btn-sm ${task.status === st ? 'btn-primary' : ''}`}
-              onClick={() => updateStatus(st)}
-            >
-              {st}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Grid: Checklists + Time Clock */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 20 }}>
-        {/* SOP Checklists */}
-        <div className="card">
-          <h3>SOP Checklist (Must be complete to close)</h3>
-          <div style={{ display: 'flex', gap: 8, margin: '12px 0' }}>
-            <input
-              type="text"
-              placeholder="Add SOP step..."
-              value={newChecklist}
-              onChange={(e) => setNewChecklist(e.target.value)}
-              style={{ flex: 1, padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}
-            />
-            <button className="btn btn-primary btn-sm" onClick={addChecklistItem}>Add</button>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {task.checklists?.map((item) => (
-              <label key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(item.completed)}
-                  onChange={() => toggleChecklist(item.id, item.completed)}
-                />
-                <span style={{ textDecoration: item.completed ? 'line-through' : 'none', color: item.completed ? 'var(--text-muted)' : 'inherit' }}>
-                  {item.title}
-                </span>
-              </label>
-            ))}
-          </div>
-        </div>
-
-        {/* Time Tracking (Clock-in / Clock-out) */}
-        <div className="card">
-          <h3>Time Tracking</h3>
-          <div style={{ margin: '12px 0' }}>
-            {activeTimer ? (
-              <button className="btn btn-sm" style={{ background: '#ef4444', color: '#fff' }} onClick={clockOut}>
-                ⏹️ Clock Out (Started: {new Date(activeTimer.started_at).toLocaleTimeString()})
-              </button>
-            ) : (
-              <button className="btn btn-sm btn-primary" onClick={clockIn}>
-                ▶️ Clock In (Start Labor Timer)
-              </button>
-            )
-            }
-          </div>
-          <div style={{ maxHeight: 150, overflowY: 'auto' }}>
-            {task.time_logs?.map((tl) => (
-              <div key={tl.id} style={{ fontSize: '0.85rem', borderBottom: '1px solid var(--border-color)', padding: '4px 0' }}>
-                <strong>{tl.user_name || 'Worker'}</strong>: {tl.duration_seconds ? `${Math.round(tl.duration_seconds / 60)} mins` : 'In progress...'}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Grid: Parts Used & Photos */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 20 }}>
-        {/* Parts / Materials Consumed */}
-        <div className="card">
-          <h3>Parts & Materials Used</h3>
-          <div style={{ display: 'flex', gap: 6, margin: '12px 0' }}>
-            <input type="text" placeholder="Item name" value={partName} onChange={(e) => setPartName(e.target.value)} style={{ flex: 2, padding: 6, borderRadius: 4, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-            <input type="number" placeholder="Qty" value={partQty} onChange={(e) => setPartQty(Number(e.target.value))} style={{ width: 60, padding: 6, borderRadius: 4, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-            <input type="number" placeholder="$ Price" value={partPrice} onChange={(e) => setPartPrice(Number(e.target.value))} style={{ width: 80, padding: 6, borderRadius: 4, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-            <button className="btn btn-sm btn-primary" onClick={addPart}>Add</button>
-          </div>
-          <div>
-            {task.parts?.map((p) => (
-              <div key={p.id} style={{ fontSize: '0.85rem', display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border-color)' }}>
-                <span>{p.quantity}x {p.item_name}</span>
-                <span>${(p.quantity * p.unit_price).toFixed(2)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Before & After Photos / Receipts */}
-        <div className="card">
-          <h3>Job Proof Photos & Receipts</h3>
-          <div style={{ display: 'flex', gap: 10, margin: '12px 0' }}>
-            <label className="btn btn-sm">
-              Before Photo <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => handlePhotoUpload(e, 'before')} />
-            </label>
-            <label className="btn btn-sm">
-              After Photo <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => handlePhotoUpload(e, 'after')} />
-            </label>
-            <label className="btn btn-sm">
-              Receipt <input type="file" accept="image/*" hidden onChange={(e) => handlePhotoUpload(e, 'receipt')} />
-            </label>
-          </div>
-          <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 8 }}>
-            {task.photos?.map((ph) => (
-              <div key={ph.id} style={{ position: 'relative' }}>
-                <img src={ph.data_url} alt="Job photo" style={{ height: 80, width: 80, objectFit: 'cover', borderRadius: 4 }} />
-                <span style={{ fontSize: '0.7rem', display: 'block', textAlign: 'center', textTransform: 'capitalize' }}>{ph.kind}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Customer Sign-off & Magic Portal Link */}
-      <div className="card">
-        <h3>Customer Sign-Off & Public Magic Link</h3>
-        <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-          Public Read-Only Portal URL: <a href={`/api/portal/${task.portal_token}`} target="_blank" rel="noreferrer" style={{ color: 'var(--brand-color)' }}>/api/portal/{task.portal_token}</a>
-        </p>
-        {task.signed_by ? (
-          <div>
-            <p><strong>Signed by:</strong> {task.signed_by} at {task.signed_at}</p>
-            {task.signature_data && <img src={task.signature_data} height="60" alt="Signature" />}
-          </div>
-        ) : (
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 12 }}>
-            <input
-              type="text"
-              placeholder="Signer Full Name"
-              value={signerName}
-              onChange={(e) => setSignerName(e.target.value)}
-              style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}
-            />
-            <button className="btn btn-sm btn-primary" onClick={saveSignature}>Capture Digital Signature</button>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-export function DispatchView({ tasks, users: _users, onOpenTask }) {
-  const [workload, setWorkload] = useState([])
-
-  useEffect(() => {
-    let active = true
-    fetchJson('/api/dispatch/workload')
-      .then((data) => { if (active) setWorkload(data.workload || []) })
-      .catch((error) => console.error('Could not load dispatch workload:', error))
-    return () => { active = false }
-  }, [])
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <h2>Scheduling & Dispatch Board</h2>
-      <div className="grid-cols-4">
-        {workload.map((w) => (
-          <div key={w.user_id} className="card">
-            <h4>{w.name}</h4>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              Skills: {w.skills?.join(', ') || 'General'}
-            </div>
-            <div style={{ marginTop: 8 }}>
-              <strong>{w.active_tasks}</strong> active jobs ({(w.scheduled_minutes / 60).toFixed(1)} hrs)
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="card">
-        <h3>Scheduled Timeline & Double-Booking Watch</h3>
-        <div className="table-container" style={{ marginTop: 12 }}>
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Task</th>
-                <th>Customer</th>
-                <th>Assignee</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tasks.map((t) => (
-                <tr key={t.id}>
-                  <td>{t.date}</td>
-                  <td>#{t.id}</td>
-                  <td>{t.customer}</td>
-                  <td>{t.assignee?.name || 'Unassigned'}</td>
-                  <td><span className={`status-badge status-${t.status.toLowerCase().replace(/\s+/g, '-')}`}>{t.status}</span></td>
-                  <td><button className="btn btn-sm" onClick={() => onOpenTask(t.id)}>View</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-export function QuotesView({ quotes, customers: _customers, onRefresh, onNewQuote }) {
-  const showToast = useToast()
-  const convertQuote = async (id) => {
-    try {
-      await fetchJson(`/api/quotes/${id}/convert`, { method: 'POST' })
-      showToast('Converted directly to active task!')
-      await onRefresh()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2>Cost Estimates & Quotes</h2>
-        <button className="btn btn-primary" onClick={onNewQuote}>+ Draft Quote</button>
-      </div>
-      <div className="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Title</th>
-              <th>Subtotal</th>
-              <th>Total (Inc. Tax)</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {quotes.map((q) => (
-              <tr key={q.id}>
-                <td>#{q.id}</td>
-                <td><strong>{q.title}</strong></td>
-                <td>${Number(q.subtotal).toFixed(2)}</td>
-                <td>${Number(q.total).toFixed(2)}</td>
-                <td>{q.status}</td>
-                <td>
-                  {q.status !== 'Converted' && (
-                    <button className="btn btn-sm btn-primary" onClick={() => convertQuote(q.id)}>Convert to Job</button>
-                  )}
-                </td>
-              </tr>
-            ))}
-
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
-function DashboardAdminQueues({ workerRequests, passwordRequests, onRefresh }) {
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [busyId, setBusyId] = useState('')
-  const [temporaryCredential, setTemporaryCredential] = useState(null)
-
-  const approveRequest = async (request) => {
-    setBusyId(`worker-${request.id}`)
-    setError('')
-    setNotice('')
-    try {
-      await fetchJson(`/api/admin/worker-requests/${request.id}/approve`, { method: 'POST' })
-      setNotice(`${request.name} approved.`)
-      await onRefresh()
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusyId('')
-    }
-  }
-
-  const issuePassword = async (request) => {
-    setBusyId(`password-${request.id}`)
-    setError('')
-    setNotice('')
-    setTemporaryCredential(null)
-    try {
-      const data = await fetchJson(`/api/admin/password-reset-requests/${request.id}/issue`, { method: 'POST' })
-      setTemporaryCredential({ name: request.name, email: request.email, password: data.temporaryPassword })
-      setNotice('Temporary password issued. Copy it now; it will not be shown again.')
-      await onRefresh()
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusyId('')
-    }
-  }
-
-  const copyTemporaryPassword = async () => {
-    try {
-      await copyText(temporaryCredential.password)
-      setNotice('Temporary password copied. Share it privately; it is shown only once.')
-    } catch (copyError) {
-      setError(copyError.message)
-    }
-  }
-
-  if (!workerRequests.length && !passwordRequests.length) return null
-
-  return (
-    <section className="dashboard-panel admin-action-queue" aria-label="Admin actions">
-      <div className="dashboard-panel-head">
-        <div><p className="dashboard-eyebrow">ADMIN ACTIONS</p><h2>Requests needing review</h2></div>
-        <span className="dashboard-count">{workerRequests.length + passwordRequests.length}</span>
-      </div>
-      {error && <p role="alert" className="queue-message error-message">{error}</p>}
-      {notice && <p role="status" className="queue-message">{notice}</p>}
-      <div className="admin-queue-grid">
-        {workerRequests.length > 0 && (
-          <div className="admin-queue-group">
-            <h3>Worker account requests <span>{workerRequests.length}</span></h3>
-            {workerRequests.slice(0, 4).map((request) => (
-              <div className="admin-queue-row" key={request.id}>
-                <span><strong>{request.name}</strong><small>{request.email}</small></span>
-                <button className="btn btn-sm btn-primary" type="button" disabled={Boolean(busyId)} onClick={() => approveRequest(request)}>{busyId === `worker-${request.id}` ? 'Approving…' : 'Approve'}</button>
-              </div>
-            ))}
-          </div>
-        )}
-        {passwordRequests.length > 0 && (
-          <div className="admin-queue-group">
-            <h3>Password recovery <span>{passwordRequests.length}</span></h3>
-            {passwordRequests.slice(0, 4).map((request) => (
-              <div className="admin-queue-row" key={request.id}>
-                <span><strong>{request.name}</strong><small>{request.email}</small></span>
-                <button className="btn btn-sm btn-primary" type="button" disabled={Boolean(busyId)} onClick={() => issuePassword(request)}>{busyId === `password-${request.id}` ? 'Issuing…' : 'Issue temporary password'}</button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      {temporaryCredential && (
-        <div className="temporary-credential" role="status">
-          <div><strong>{temporaryCredential.name}</strong><small>{temporaryCredential.email}</small></div>
-          <code>{temporaryCredential.password}</code>
-          <button type="button" className="btn btn-sm" onClick={copyTemporaryPassword}>Copy password</button>
-          <small>Shown once. The worker must replace it at sign-in.</small>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function LegacyTeamView({ users, currentUser, workerRequests, passwordRequests, onRefresh, onNewUser }) {
-  const [teamError, setTeamError] = useState('')
-  const showToast = useToast()
-
-  const toggleActive = async (user) => {
-    try {
-      const response = await fetch(`/api/users/${user.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: !user.active }),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not update account.')
-      onRefresh()
-    } catch (error) {
-      setTeamError(error.message)
-    }
-  }
-
-  const issueTemporaryPassword = async (url) => {
-    try {
-      const response = await fetch(url, { method: 'POST' })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not issue a temporary password.')
-      showToast(`Temporary password (shown once): ${data.temporaryPassword}. Share it privately. The worker must change it at sign-in.`, 'info')
-      onRefresh()
-    } catch (error) {
-      setTeamError(error.message)
-    }
-  }
-
-  const reviewWorkerRequest = async (id, decision) => {
-    try {
-      const response = await fetch(`/api/admin/worker-requests/${id}/${decision}`, { method: 'POST' })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not update worker request.')
-      onRefresh()
-    } catch (error) {
-      setTeamError(error.message)
-    }
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2>User Management & Roles</h2>
-        {['superuser', 'admin'].includes(currentUser.role) && (
-          <button className="btn btn-primary" onClick={onNewUser}>+ Add User</button>
-        )}
-      </div>
-      {teamError && <p role="alert" style={{ color: '#ef4444' }}>{teamError}</p>}
-      {currentUser.role === 'admin' && (
-        <>
-          <div className="card">
-            <h3>Worker registration requests</h3>
-            {workerRequests.length === 0
-              ? <p style={{ color: 'var(--text-muted)' }}>No pending worker registrations.</p>
-              : <div className="table-container"><table>
-                  <thead><tr><th>Name</th><th>Email</th><th>Requested</th><th>Decision</th></tr></thead>
-                  <tbody>{workerRequests.map((request) => (
-                    <tr key={request.id}>
-                      <td>{request.name}</td><td>{request.email}</td><td>{request.created_at}</td>
-                      <td style={{ display: 'flex', gap: 6 }}>
-                        <button className="btn btn-sm btn-primary" onClick={() => approveRequest(request)}>{busyId === `worker-${request.id}` ? 'Approving…' : 'Approve'}</button>
-                        <button className="btn btn-sm" onClick={() => reviewWorkerRequest(request.id, 'reject')}>Reject</button>
-                      </td>
-                    </tr>
-                  ))}</tbody>
-                </table></div>}
-          </div>
-          <div className="card">
-            <h3>Password recovery requests</h3>
-            {passwordRequests.length === 0
-              ? <p style={{ color: 'var(--text-muted)' }}>No pending password recovery requests.</p>
-              : <div className="table-container"><table>
-                  <thead><tr><th>Name</th><th>Email</th><th>Requested</th><th>Action</th></tr></thead>
-                  <tbody>{passwordRequests.map((request) => (
-                    <tr key={request.id}>
-                      <td>{request.name}</td><td>{request.email}</td><td>{request.created_at}</td>
-                      <td><button className="btn btn-sm btn-primary" onClick={() => issueTemporaryPassword(`/api/admin/password-reset-requests/${request.id}/issue`)}>Issue temporary password</button></td>
-                    </tr>
-                  ))}</tbody>
-                </table></div>}
-          </div>
-        </>
-      )}
-      <div className="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Email</th>
-              <th>Role</th>
-              <th>Skills</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((u) => (
-              <tr key={u.id}>
-                <td><strong>{u.name}</strong></td>
-                <td>{u.email}</td>
-                <td><span className="badge badge-normal">{u.role}</span></td>
-                <td>{u.skills?.join(', ') || '-'}</td>
-                <td>
-                  <span className={`badge ${u.active ? 'badge-normal' : 'badge-urgent'}`}>
-                    {u.approval_status === 'pending' ? 'Awaiting approval' : u.approval_status === 'rejected' ? 'Rejected' : u.active ? 'Active' : 'Suspended'}
-                  </span>
-                </td>
-                <td style={{ display: 'flex', gap: 6 }}>
-                  {currentUser.role === 'superuser' && (
-                    <button className="btn btn-sm" onClick={() => toggleActive(u)}>
-                      {u.active ? 'Deactivate' : 'Reactivate'}
-                    </button>
-                  )}
-                  {u.role !== 'superuser' && u.active && u.approval_status === 'approved' && (
-                    <button className="btn btn-sm" onClick={() => issueTemporaryPassword(`/api/users/${u.id}/reset-password`)}>Reset password</button>
-                  )}
-                </td>
-              </tr>
-            ))}
-
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
-function DatabaseInspector() {
-  const [tables, setTables] = useState([])
-  const [metrics, setMetrics] = useState(null)
-  const [selectedTable, setSelectedTable] = useState('')
-  const [tableData, setTableData] = useState(null)
-  const [view, setView] = useState('data')
-  const [page, setPage] = useState(0)
-  const [search, setSearch] = useState('')
-  const [sortBy, setSortBy] = useState('')
-  const [sortDir, setSortDir] = useState('asc')
-  const [tableRefresh, setTableRefresh] = useState(0)
-  const [rowRefresh, setRowRefresh] = useState(0)
-  const [loadingTables, setLoadingTables] = useState(true)
-  const [loadingRows, setLoadingRows] = useState(true)
-  const [error, setError] = useState('')
-  const [editor, setEditor] = useState(null)
-  const [editorError, setEditorError] = useState('')
-  const [deleteTarget, setDeleteTarget] = useState(null)
-  const [deleteError, setDeleteError] = useState('')
-  const [savingRow, setSavingRow] = useState(false)
-  const [sql, setSql] = useState('SELECT name, type FROM sqlite_master WHERE type = "table" ORDER BY name;')
-  const [sqlResult, setSqlResult] = useState(null)
-  const [sqlError, setSqlError] = useState('')
-  const [sqlBusy, setSqlBusy] = useState(false)
-  const [confirmWrite, setConfirmWrite] = useState(false)
-  const [backupBusy, setBackupBusy] = useState(false)
-  const [needsReauth, setNeedsReauth] = useState(false)
-  const [reauthPassword, setReauthPassword] = useState('')
-  const [reauthBusy, setReauthBusy] = useState(false)
-  const [reauthError, setReauthError] = useState('')
-  const pageSize = 25
-
-  const requestJson = useCallback(async (url, options) => {
-    const response = await fetch(url, options)
-    const data = await response.json().catch(() => ({}))
-    if (!response.ok) {
-      const requestError = new Error(data.error || `Request failed (${response.status}).`)
-      requestError.code = data.code
-      throw requestError
-    }
-    return data
-  }, [])
-
-  const showError = (requestError) => {
-    if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') {
-      setNeedsReauth(true)
-      setReauthError('')
-    } else {
-      setError(requestError.message)
-    }
-  }
-
-  useEffect(() => {
-    let active = true
-    requestJson('/api/admin/db/tables')
-      .then((data) => {
-        if (!active) return
-        setTables(data.tables)
-        setSelectedTable((current) => current || data.tables[0]?.name || '')
-      })
-      .catch((requestError) => {
-        if (active) showError(requestError)
-      })
-      .finally(() => {
-        if (active) setLoadingTables(false)
-      })
-    return () => { active = false }
-  }, [requestJson, tableRefresh])
-
-  useEffect(() => {
-    let active = true
-    requestJson('/api/admin/db/metrics')
-      .then((data) => {
-        if (active) setMetrics(data.metrics)
-      })
-      .catch((requestError) => {
-        if (active) showError(requestError)
-      })
-    return () => { active = false }
-  }, [requestJson, tableRefresh])
-
-  useEffect(() => {
-    if (!selectedTable || needsReauth) return undefined
-    let active = true
-    const params = new URLSearchParams({
-      limit: String(pageSize),
-      offset: String(page * pageSize),
-      search,
-      sortDir,
-    })
-    if (sortBy) params.set('sortBy', sortBy)
-    requestJson(`/api/admin/db/tables/${encodeURIComponent(selectedTable)}?${params}`)
-      .then((data) => {
-        if (!active) return
-        setTableData(data)
-        if (data.total > 0 && page * pageSize >= data.total) {
-          setPage(Math.max(0, Math.ceil(data.total / pageSize) - 1))
-        }
-      })
-      .catch((requestError) => {
-        if (active) showError(requestError)
-      })
-      .finally(() => {
-        if (active) setLoadingRows(false)
-      })
-    return () => { active = false }
-  }, [selectedTable, page, search, sortBy, sortDir, rowRefresh, needsReauth, requestJson])
-
-  const beginRowsLoad = () => {
-    setLoadingRows(true)
-    setError('')
-  }
-
-  const refreshInspector = () => {
-    setLoadingTables(true)
-    beginRowsLoad()
-    setRowRefresh((value) => value + 1)
-    setTableRefresh((value) => value + 1)
-  }
-
-  const saveRow = async (row) => {
-    setSavingRow(true)
-    setEditorError('')
-    try {
-      const add = editor.mode === 'add'
-      const url = add
-        ? `/api/admin/db/tables/${encodeURIComponent(selectedTable)}/rows`
-        : `/api/admin/db/tables/${encodeURIComponent(selectedTable)}/rows/${encodeURIComponent(String(editor.row[tableData.primaryKey[0]]))}`
-      await requestJson(url, {
-        method: add ? 'POST' : 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ row }),
-      })
-      setEditor(null)
-      setEditorError('')
-      refreshInspector()
-    } catch (requestError) {
-      if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') showError(requestError)
-      else setEditorError(requestError.message)
-    } finally {
-      setSavingRow(false)
-    }
-  }
-
-  const deleteRow = async () => {
-    setSavingRow(true)
-    setDeleteError('')
-    try {
-      await requestJson(
-        `/api/admin/db/tables/${encodeURIComponent(selectedTable)}/rows/${encodeURIComponent(String(deleteTarget.id))}`,
-        {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirmDelete: true }),
-        },
-      )
-      setDeleteTarget(null)
-      setDeleteError('')
-      refreshInspector()
-    } catch (requestError) {
-      if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') showError(requestError)
-      else setDeleteError(requestError.message)
-    } finally {
-      setSavingRow(false)
-    }
-  }
-
-  const runSql = async (event) => {
-    event.preventDefault()
-    setSqlError('')
-    setSqlResult(null)
-    setSqlBusy(true)
-    try {
-      const result = await requestJson('/api/admin/db/query', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql, confirmWrite }),
-      })
-      setSqlResult(result)
-      setConfirmWrite(false)
-      if (result.type !== 'SELECT') refreshInspector()
-    } catch (requestError) {
-      if (requestError.code === 'SUPERUSER_REAUTH_REQUIRED') showError(requestError)
-      else setSqlError(requestError.message)
-    } finally {
-      setSqlBusy(false)
-    }
-  }
-
-  const downloadBackup = async () => {
-    setBackupBusy(true)
-    setError('')
-    try {
-      const response = await fetch('/api/admin/db/backup')
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}))
-        const requestError = new Error(data.error || `Backup failed (${response.status}).`)
-        requestError.code = data.code
-        throw requestError
-      }
-      const url = URL.createObjectURL(await response.blob())
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'taskit-backup.sqlite'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (requestError) {
-      showError(requestError)
-    } finally {
-      setBackupBusy(false)
-    }
-  }
-
-  const reauthenticate = async (event) => {
-    event.preventDefault()
-    setReauthBusy(true)
-    setReauthError('')
-    try {
-      await requestJson('/api/auth/reauth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: reauthPassword }),
-      })
-      setReauthPassword('')
-      setNeedsReauth(false)
-      setTableRefresh((value) => value + 1)
-    } catch (requestError) {
-      setReauthError(requestError.message)
-    } finally {
-      setReauthBusy(false)
-    }
-  }
-
-  const protectedTable = ['sessions', 'audit_log'].includes(selectedTable)
-  const canEditRows = !protectedTable && tableData?.primaryKey.length === 1
-  const pageCount = tableData ? Math.max(1, Math.ceil(tableData.total / pageSize)) : 1
-
-  return (
-    <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div>
-        <h3 style={{ margin: '0 0 6px' }}>Database Inspector</h3>
-        <p style={{ color: 'var(--text-muted)', margin: 0 }}>Superuser-only tools for the application SQLite database. Sensitive fields are masked in the data grid.</p>
-      </div>
-
-      {metrics && (
-        <div className="grid-cols-4">
-          {[
-            ['Website views', metrics.websiteViews],
-            ['Logins', metrics.logins],
-            ['Worker accounts', metrics.workerAccounts],
-            ['Admin accounts', metrics.adminAccounts],
-            ['Superuser accounts', metrics.superuserAccounts],
-            ['Online accounts (10 min)', metrics.onlineAccounts],
-            ['Active accounts', metrics.activeAccounts],
-            ['Companies', metrics.companies],
-            ['Total accounts', metrics.totalAccounts],
-            ['Tasks', metrics.tasks],
-          ].map(([label, value]) => (
-            <div className="card" key={label}>
-              <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>{label}</div>
-              <div style={{ fontSize: '1.8rem', fontWeight: 700, marginTop: 4 }}>{Number(value || 0).toLocaleString()}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {needsReauth ? (
-        <form className="card" onSubmit={reauthenticate} style={{ maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h4 style={{ margin: 0 }}>Confirm superuser access</h4>
-          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Database access requires a fresh password confirmation every 15 minutes.</p>
-          {reauthError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{reauthError}</p>}
-          <input type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
-          <button type="submit" className="btn btn-primary" disabled={reauthBusy}>{reauthBusy ? 'Confirming…' : 'Confirm and continue'}</button>
-        </form>
-      ) : (
-        <div className="db-inspector-layout" style={{ alignItems: 'start' }}>
-          <aside className="card" style={{ padding: 12 }}>
-            <button type="button" className="btn btn-sm" onClick={downloadBackup} disabled={backupBusy} style={{ width: '100%', justifyContent: 'center', marginBottom: 12 }}>
-              {backupBusy ? 'Preparing backup…' : 'Download .sqlite Backup'}
-            </button>
-            <h4 style={{ margin: '8px 4px' }}>Tables {loadingTables ? '…' : `(${tables.length})`}</h4>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 520, overflowY: 'auto' }}>
-              {tables.map((table) => (
-                <button
-                  type="button"
-                  key={table.name}
-                  onClick={() => { beginRowsLoad(); setSelectedTable(table.name); setTableData(null); setPage(0); setSortBy(''); setSearch('') }}
-                  className={`btn btn-sm ${selectedTable === table.name ? 'btn-primary' : ''}`}
-                  style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left' }}
-                >
-                  <span>{table.name}</span><span>{table.rowCount}</span>
-                </button>
-              ))}
-              {loadingTables && <small style={{ color: 'var(--text-muted)' }}>Loading tables…</small>}
-            </div>
-          </aside>
-
-          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--border-color)' }}>
-              {['data', 'sql'].map((tab) => (
-                <button
-                  type="button"
-                  key={tab}
-                  onClick={() => setView(tab)}
-                  style={{
-                    padding: '9px 10px',
-                    color: view === tab ? 'var(--text-main)' : 'var(--text-muted)',
-                    background: 'transparent',
-                    border: 0,
-                    borderBottom: view === tab ? '2px solid var(--brand-color)' : '2px solid transparent',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {tab === 'data' ? 'Data Grid' : 'SQL Console'}
-                </button>
-              ))}
-            </div>
-
-            {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
-
-            {view === 'data' ? (
-              <>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <h4 style={{ margin: '0 0 4px' }}>{selectedTable || 'Select a table'}</h4>
-                    {tableData && <small style={{ color: 'var(--text-muted)' }}>{tableData.total} rows · {tableData.columns.length} columns</small>}
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <input aria-label="Search table rows" placeholder="Search rows…" style={{ color: '#000' }} value={search} onChange={(event) => { beginRowsLoad(); setSearch(event.target.value); setPage(0) }} />
-                    <button type="button" className="btn btn-primary btn-sm" onClick={() => { setEditorError(''); setEditor({ mode: 'add', row: {} }) }} disabled={!selectedTable || protectedTable}>Add Row</button>
-                  </div>
-                </div>
-
-                {tableData && (
-                  <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
-                    Schema: {tableData.columns.map((column) => `${column.name} ${column.type || 'ANY'}${column.pk ? ' · PK' : ''}${column.notnull ? ' · required' : ''}`).join(' | ')}
-                  </div>
-                )}
-
-                <div className="table-container">
-                  <table>
-                    <thead>
-                      <tr>
-                        {tableData?.columns.map((column) => (
-                          <th key={column.name}>
-                            <button
-                              type="button"
-                              disabled={/password_hash|serial_hash|token_hash|reset_token_hash|totp_secret|secret/i.test(column.name)}
-                              onClick={() => {
-                                beginRowsLoad()
-                                setSortDir((direction) => sortBy === column.name && direction === 'asc' ? 'desc' : 'asc')
-                                setSortBy(column.name)
-                              }}
-                              style={{ padding: 0, border: 0, background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer' }}
-                            >
-                              {column.name}{sortBy === column.name ? ` ${sortDir === 'asc' ? '↑' : '↓'}` : ''}
-                            </button>
-                          </th>
-                        ))}
-                        {canEditRows && <th>Actions</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tableData?.rows.map((row, rowIndex) => {
-                        const primaryKey = tableData.primaryKey[0]
-                        return (
-                          <tr key={String(row[primaryKey] ?? rowIndex)}>
-                            {tableData.columns.map((column) => (
-                              <td key={column.name} style={{ maxWidth: 260, overflowWrap: 'anywhere' }}>
-                                {row[column.name] === null ? <span style={{ color: 'var(--text-muted)' }}>NULL</span> : String(row[column.name] ?? '')}
-                              </td>
-                            ))}
-                            {canEditRows && (
-                              <td>
-                                <div style={{ display: 'flex', gap: 6 }}>
-                                  <button type="button" className="btn btn-sm" onClick={() => { setEditorError(''); setEditor({ mode: 'edit', row }) }}>Edit</button>
-                                  <button type="button" className="btn btn-sm" onClick={() => { setDeleteError(''); setDeleteTarget({ id: row[primaryKey], label: String(row[primaryKey]) }) }}>Delete</button>
-                                </div>
-                              </td>
-                            )}
-                          </tr>
-                        )
-                      })}
-                      {!loadingRows && tableData?.rows.length === 0 && (
-                        <tr><td colSpan={(tableData?.columns.length || 1) + (canEditRows ? 1 : 0)}>No rows found.</td></tr>
-                      )}
-                      {loadingRows && <tr><td colSpan={(tableData?.columns.length || 1) + (canEditRows ? 1 : 0)}>Loading rows…</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-
-                {tableData && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <small style={{ color: 'var(--text-muted)' }}>
-                      {tableData.total === 0 ? 0 : page * pageSize + 1}–{Math.min((page + 1) * pageSize, tableData.total)} of {tableData.total}
-                    </small>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button type="button" className="btn btn-sm" disabled={page === 0 || loadingRows} onClick={() => { beginRowsLoad(); setPage((value) => Math.max(0, value - 1)) }}>Previous</button>
-                      <span style={{ alignSelf: 'center' }}>{page + 1} / {pageCount}</span>
-                      <button type="button" className="btn btn-sm" disabled={page + 1 >= pageCount || loadingRows} onClick={() => { beginRowsLoad(); setPage((value) => value + 1) }}>Next</button>
-                    </div>
-                  </div>
-                )}
-              </>
-            ) : (
-              <form onSubmit={runSql} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <p style={{ margin: 0, color: 'var(--text-muted)' }}>SELECT results can include sensitive values when explicitly requested. SQL statements and outcomes are audited. Writes require confirmation; only SELECT, INSERT, UPDATE, DELETE, and ALTER are supported.</p>
-                <textarea aria-label="SQL query" rows="8" value={sql} onChange={(event) => setSql(event.target.value)} style={{ width: '100%', padding: 10, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', fontFamily: 'monospace' }} />
-                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <input type="checkbox" checked={confirmWrite} onChange={(event) => setConfirmWrite(event.target.checked)} />
-                  Confirm write statements (INSERT, UPDATE, DELETE, ALTER)
-                </label>
-                <div><button type="submit" className="btn btn-primary" disabled={sqlBusy}>{sqlBusy ? 'Running…' : 'Run SQL'}</button></div>
-                {sqlError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{sqlError}</p>}
-                {sqlResult && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <small style={{ color: 'var(--text-muted)' }}>
-                      {sqlResult.type === 'SELECT' ? `${sqlResult.rowCount} rows returned` : `${sqlResult.changes} row(s) affected`} · {sqlResult.durationMs} ms
-                      {sqlResult.truncated ? ' · showing first 500 rows' : ''}
-                    </small>
-                    {sqlResult.type === 'SELECT' && sqlResult.columns.length > 0 && (
-                      <div className="table-container">
-                        <table>
-                          <thead><tr>{sqlResult.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
-                          <tbody>
-                            {sqlResult.rows.map((row, index) => (
-                              <tr key={index}>{sqlResult.columns.map((column) => <td key={column} style={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{row[column] === null ? 'NULL' : String(row[column] ?? '')}</td>)}</tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      {editor && tableData && (
-        <DatabaseRowModal
-          mode={editor.mode}
-          row={editor.row}
-          columns={tableData.columns}
-          error={editorError}
-          onClose={() => { setEditor(null); setEditorError('') }}
-          onSave={saveRow}
-          saving={savingRow}
-        />
-      )}
-
-      {deleteTarget && (
-        <div className="modal-overlay" onClick={() => { setDeleteTarget(null); setDeleteError('') }}>
-          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="db-delete-title" onClick={(event) => event.stopPropagation()}>
-            <h3 id="db-delete-title">Delete database row?</h3>
-            <p>This permanently deletes row {deleteTarget.label} from <strong>{selectedTable}</strong>. Related records may also be removed by SQLite foreign-key rules.</p>
-            {deleteError && <p role="alert" style={{ color: '#ef4444' }}>{deleteError}</p>}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn" onClick={() => { setDeleteTarget(null); setDeleteError('') }} disabled={savingRow}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={deleteRow} disabled={savingRow}>{savingRow ? 'Deleting…' : 'Delete Row'}</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }) {
-  const editableColumns = columns.filter((column) => (
-    !(mode === 'edit' && column.pk)
-    && !/password_hash|serial_hash|token_hash|reset_token_hash|totp_secret|secret/i.test(column.name)
-    && !String(column.type || '').toUpperCase().includes('BLOB')
-  ))
-  const [values, setValues] = useState(() => Object.fromEntries(
-    editableColumns.map((column) => [column.name, row?.[column.name] == null ? '' : String(row[column.name])]),
-  ))
-
-  const submit = (event) => {
-    event.preventDefault()
-   
-    const result = {}
-    for (const column of editableColumns) {
-      const value = values[column.name] ?? ''
-      if (mode === 'add' && value === '') continue
-      if (value === '' && !column.notnull) {
-        result[column.name] = null
-      } else if (/(INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL)/i.test(column.type || '')) {
-        const numeric = Number(value)
-        if (!Number.isFinite(numeric)) {
-          event.currentTarget.elements.namedItem(column.name)?.focus()
-          return
-        }
-        result[column.name] = numeric
-      } else {
-
-        result[column.name] = value
-      }
-    }
-    onSave(result)
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>{mode === 'add' ? 'Add database row' : 'Edit database row'}</h3>
-        {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16 }}>
-          {editableColumns.map((column) => (
-            <label key={column.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span>{column.name}{column.notnull && !column.dflt_value && mode === 'add' ? ' *' : ''} <small style={{ color: 'var(--text-muted)' }}>{column.type || 'ANY'}</small></span>
-              <input
-                name={column.name}
-                type={/(INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL)/i.test(column.type || '') ? 'number' : 'text'}
-                step={/(REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL)/i.test(column.type || '') ? 'any' : undefined}
-                required={Boolean(mode === 'add' && column.notnull && !column.dflt_value)}
-                value={values[column.name]}
-                onChange={(event) => setValues((current) => ({ ...current, [column.name]: event.target.value }))}
-                style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}
-              />
-            </label>
-          ))}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
-            <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving…' : mode === 'add' ? 'Add Row' : 'Save Changes'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
-function CompanyManagement() {
-  const [companies, setCompanies] = useState([])
-  const [form, setForm] = useState({ companyName: '', adminName: '', adminUsername: '', adminEmail: '' })
-  const [credentials, setCredentials] = useState(null)
-  const [rotatedSerial, setRotatedSerial] = useState(null)
-  const [serialRotationTarget, setSerialRotationTarget] = useState(null)
-  const [copyNotice, setCopyNotice] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const showToast = useToast()
-
-  const loadCompanies = useCallback(async () => {
-    try {
-      const response = await fetch('/api/admin/companies')
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not load companies.')
-      setCompanies(data.companies)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    fetch('/api/admin/companies')
-      .then(async (response) => {
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.error || 'Could not load companies.')
-        return data.companies
-      })
-      .then((data) => {
-        if (active) setCompanies(data)
-      })
-      .catch((requestError) => {
-        if (active) setError(requestError.message)
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => { active = false }
-  }, [])
-
-  const createCompany = async (event) => {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setCredentials(null)
-    try {
-      const response = await fetch('/api/admin/companies', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not create company.')
-      setCredentials(data)
-      setForm({ companyName: '', adminName: '', adminUsername: '', adminEmail: '' })
-      await loadCompanies()
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const rotateSerial = async (company) => {
-    setBusy(true)
-    setError('')
-    setRotatedSerial(null)
-    try {
-      const response = await fetch(`/api/admin/companies/${encodeURIComponent(String(company.id))}/serial`, { method: 'POST' })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not rotate the company serial.')
-      setRotatedSerial({ id: company.id, name: company.name, serial: data.serial })
-      setSerialRotationTarget(null)
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const copyCompanyInvite = async (kind, serialValue) => {
-    try {
-      if (kind === 'admin' && credentials) {
-        await copyText([
-          'TaskIT Admin Invite',
-          `App URL: ${window.location.origin}`,
-          `Company: ${credentials.company.name}`,
-          `Admin email: ${credentials.admin.email}`,
-          `Username: ${credentials.admin.username}`,
-          `One-time temporary password: ${credentials.temporaryPassword}`,
-          'This temporary password is shown only once. Change it at first sign-in.',
-        ].join('\n'))
-        setCopyNotice('Admin invite copied. The temporary password is visible only once; share it privately.')
-      }
-      if (kind === 'worker' && serialValue) {
-        await copyText([
-          'TaskIT Worker Invite',
-          `App URL: ${window.location.origin}`,
-          `Workspace registration serial: ${serialValue}`,
-          'A Client Admin must approve each worker registration.',
-        ].join('\n'))
-        setCopyNotice('Worker invite copied. Share the serial privately.')
-      }
-    } catch (copyError) {
-      setError(copyError.message)
-    }
-  }
-
-  return (
-    <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div>
-        <h3 style={{ margin: '0 0 6px' }}>Client companies</h3>
-        <p style={{ color: 'var(--text-muted)', margin: 0 }}>
-          Each company has a separate workspace, a first company admin, and its own worker registration serial.
-          Share temporary passwords and serials privately; workers still need company-admin approval.
-        </p>
-      </div>
-      {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
-      {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
-
-      <form onSubmit={createCompany} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, alignItems: 'end' }}>
-        <label>Company name<input required minLength="2" maxLength="100" style={{ color: '#000' }} value={form.companyName} onChange={(event) => setForm((value) => ({ ...value, companyName: event.target.value }))} /></label>
-        <label>First admin name<input required minLength="2" maxLength="100" style={{ color: '#000' }} value={form.adminName} onChange={(event) => setForm((value) => ({ ...value, adminName: event.target.value }))} /></label>
-        <label>First admin username<input required minLength="3" maxLength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" style={{ color: '#000' }} value={form.adminUsername} onChange={(event) => setForm((value) => ({ ...value, adminUsername: event.target.value }))} /></label>
-        <label>First admin email<input type="email" required style={{ color: '#000' }} value={form.adminEmail} onChange={(event) => setForm((value) => ({ ...value, adminEmail: event.target.value }))} /></label>
-        <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Creating…' : 'Create company'}</button>
-      </form>
-
-      {credentials && (
-        <div className="card" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <strong>{credentials.company.name} is ready</strong>
-          <span>Admin: {credentials.admin.name} ({credentials.admin.email})</span>
-          <span>Username: <strong>{credentials.admin.username}</strong></span>
-          <label>Temporary admin password<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.temporaryPassword}</code></label>
-          <label>Worker registration serial<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.serial}</code></label>
-          <div className="invite-actions">
-            <button type="button" className="btn btn-primary" onClick={() => copyCompanyInvite('admin')}>Copy Admin Invite</button>
-            <button type="button" className="btn" onClick={() => copyCompanyInvite('worker', credentials.serial)}>Copy Worker Invite</button>
-          </div>
-          <small style={{ color: 'var(--text-muted)' }}>The temporary password and serial are shown only now. The admin must change the password at first sign-in.</small>
-        </div>
-      )}
-
-      {rotatedSerial && (
-        <div className="card" role="status">
-          <strong>{rotatedSerial.name} — new worker registration serial</strong>
-          <code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, marginTop: 8, background: 'var(--bg-elevated)' }}>{rotatedSerial.serial}</code>
-          <small style={{ color: 'var(--text-muted)' }}>Shown only now. The previous serial is invalid.</small>
-          <button type="button" className="btn btn-sm" onClick={() => copyCompanyInvite('worker', rotatedSerial.serial)}>Copy Worker Invite</button>
-        </div>
-      )}
-
-      <div className="table-container">
-        <table>
-          <thead><tr><th>Company</th><th>Accounts</th><th>Admins</th><th>Worker serial</th></tr></thead>
-          <tbody>
-            {companies.map((company) => (
-              <tr key={company.id}>
-                <td>{company.name}</td>
-                <td>{company.user_count}</td>
-                <td>{company.admin_count}</td>
-                <td><button type="button" className="btn btn-sm" disabled={busy || !company.active} onClick={() => setSerialRotationTarget(company)}>Rotate serial</button></td>
-              </tr>
-            ))}
-            {!loading && companies.length === 0 && <tr><td colSpan="4">No companies found.</td></tr>}
-            {loading && <tr><td colSpan="4">Loading companies…</td></tr>}
-          </tbody>
-        </table>
-      </div>
-      {serialRotationTarget && (
-        <div className="modal-overlay" onClick={() => setSerialRotationTarget(null)}>
-          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="workspace-serial-dialog-title" onClick={(event) => event.stopPropagation()}>
-            <h3 id="workspace-serial-dialog-title">Rotate the workspace serial?</h3>
-            <p>The existing serial will immediately stop working for new worker registrations. Workers who already registered are not affected.</p>
-            <div className="sudo-actions">
-              <button type="button" className="btn" onClick={() => setSerialRotationTarget(null)} disabled={busy}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={rotateCompanySerial} disabled={busy}>{busy ? 'Rotating…' : 'Rotate serial'}</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySerial, onCompanySerialChange }) {
-  const [companyName, setCompanyName] = useState(settings.company_name || '')
-  const [brandColor, setBrandColor] = useState(settings.brand_color || '#dc2626')
-  const [webhookUrl, setWebhookUrl] = useState(settings.webhook_url || '')
-  const [totpSetup, setTotpSetup] = useState(null)
-  const [totpVerifyCode, setTotpVerifyCode] = useState('')
-  const [serialError, setSerialError] = useState('')
-
-  const [serialBusy, setSerialBusy] = useState(false)
-  const [confirmSerialRotation, setConfirmSerialRotation] = useState(false)
-  const [copyNotice, setCopyNotice] = useState('')
-
-  const showToast = useToast()
-
-  const saveSettings = async () => {
-    try {
-      await fetchJson('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ company_name: companyName, brand_color: brandColor, webhook_url: webhookUrl }),
-      })
-      showToast('Settings saved!')
-      await onRefresh()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  const startTotp = async () => {
-    try {
-      setTotpSetup(await fetchJson('/api/auth/2fa/setup', { method: 'POST' }))
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  const confirmTotp = async () => {
-    try {
-      await fetchJson('/api/auth/2fa/enable', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: totpVerifyCode }),
-      })
-      showToast('2FA enabled successfully!')
-      setTotpSetup(null)
-      await onRefresh()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  const rotateCompanySerial = async () => {
-    setSerialError('')
-    setSerialBusy(true)
-    try {
-      const response = await fetch('/api/company/serial', { method: 'POST' })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not rotate the company serial.')
-      onCompanySerialChange(data.serial)
-      setConfirmSerialRotation(false)
-    } catch (error) {
-      setSerialError(error.message)
-    } finally {
-      setSerialBusy(false)
-    }
-  }
-
-  const copyWorkspaceInvite = async () => {
-    try {
-      await copyText([
-        'TaskIT Worker Invite',
-        `App URL: ${window.location.origin}`,
-        `Workspace registration serial: ${companySerial}`,
-        'A Client Admin must approve each worker registration.',
-      ].join('\n'))
-      setCopyNotice('Worker invite copied. Share the serial privately.')
-    } catch (error) {
-      setSerialError(error.message)
-    }
-  }
-
-  return (
-    <div className="stack-lg">
-      <h2>System Settings & Hardening</h2>
-
-      {/* 2FA Card */}
-      <div className="card">
-        <h3>Two-Factor Authentication (TOTP)</h3>
-        {currentUser.totp_enabled ? (
-          <p style={{ color: '#10b981' }}>2FA is active on your account.</p>
-        ) : totpSetup ? (
-          <div className="mt-sm">
-            <p>Secret: <code>{totpSetup.secret}</code></p>
-            <p className="muted">Enter this secret into Google Authenticator or 1Password.</p>
-            <input
-              type="text"
-              placeholder="6-digit code"
-              value={totpVerifyCode}
-              onChange={(e) => setTotpVerifyCode(e.target.value)}
-              style={{ padding: 6, borderRadius: 4, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', marginRight: 8 }}
-            />
-            <button className="btn btn-sm btn-primary" onClick={confirmTotp}>Verify & Enable</button>
-          </div>
-        ) : (
-          <button className="btn btn-sm btn-primary" onClick={startTotp} style={{ marginTop: 8 }}>Setup Authenticator 2FA</button>
-        )}
-      </div>
-
-      {/* Company Branding & Webhooks */}
-      {currentUser.role === 'superuser' && (
-        <div className="card stack-md">
-          <h3>Worker registration serial</h3>
-          <p className="muted">Share this serial privately with workers. A company admin still has to approve each registration. Rotating it invalidates the previous serial.</p>
-          {serialError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{serialError}</p>}
-          {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
-          {companySerial && <code style={{ overflowWrap: 'anywhere', padding: 10, background: 'var(--bg-elevated)' }}>{companySerial}</code>}
-          <div className="invite-actions">
-          <button type="button" className="btn btn-primary" disabled={serialBusy} onClick={() => companySerial ? setConfirmSerialRotation(true) : rotateCompanySerial()}>
-            {serialBusy ? 'Generating…' : companySerial ? 'Rotate company serial' : 'Generate company serial'}
-          </button>
-          {companySerial && <button type="button" className="btn" onClick={copyWorkspaceInvite}>Copy Worker Invite</button>}
-          </div>
-          {companySerial && <small style={{ color: 'var(--text-muted)' }}>This value is shown only once in this session. Generate a new serial if it is lost.</small>}
-        </div>
-      )}
-      {currentUser.role === 'superuser' && (
-        <Suspense fallback={<ViewFallback />}>
-          <LazyCompanyManagement />
-        </Suspense>
-      )}
-      {currentUser.role === 'superuser' && (
-        <div className="card stack-md">
-          <h3>Company Branding & Outgoing Webhooks</h3>
-          <div>
-            <label style={{ fontSize: '0.85rem' }}>Company Display Name</label>
-            <input type="text" value={companyName} onChange={(e) => setCompanyName(e.target.value)} style={{ width: '100%', padding: 8, marginTop: 4, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          </div>
-          <div>
-            <label style={{ fontSize: '0.85rem' }}>Primary Brand Color</label>
-            <input type="color" value={brandColor} onChange={(e) => setBrandColor(e.target.value)} style={{ display: 'block', marginTop: 4, height: 40, width: 80 }} />
-          </div>
-          <div>
-            <label style={{ fontSize: '0.85rem' }}>Webhook URL (Slack, Discord, Zapier)</label>
-            <input type="text" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://hooks.slack.com/..." style={{ width: '100%', padding: 8, marginTop: 4, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          </div>
-          <div className="row mt-sm">
-            <button className="btn btn-primary" onClick={saveSettings}>Save Settings</button>
-          </div>
-        </div>
-      )}
-
-      {/* Audit Log */}
-      {auditLogs.length > 0 && (
-        <div className="card">
-          <h3>Immutable Audit Log</h3>
-          <div className="table-container" style={{ marginTop: 12, maxHeight: 300, overflowY: 'auto' }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Timestamp</th>
-                  <th>Actor</th>
-                  <th>Action</th>
-                  <th>Target</th>
-                </tr>
-              </thead>
-              <tbody>
-                {auditLogs.map((log) => (
-                  <tr key={log.id}>
-                    <td>{log.created_at}</td>
-                    <td>{log.actor_name || 'System'}</td>
-                    <td><code>{log.action}</code></td>
-                    <td>{log.target_type} #{log.target_id || '-'}</td>
-                  </tr>
-                ))}
-                {auditLogs.length === 0 && <tr><td colSpan={currentUser.role === 'superuser' ? 7 : 6}>No audit logs found.</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-      {confirmSerialRotation && (
-        <div className="modal-overlay" onClick={() => setConfirmSerialRotation(false)}>
-          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="workspace-serial-dialog-title" onClick={(event) => event.stopPropagation()}>
-            <h3 id="workspace-serial-dialog-title">Rotate the workspace serial?</h3>
-            <p>The existing serial will immediately stop working for new worker registrations. Workers who already registered are not affected.</p>
-            <div className="sudo-actions">
-              <button type="button" className="btn" onClick={() => setConfirmSerialRotation(false)} disabled={busy}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={rotateCompanySerial} disabled={busy}>{busy ? 'Rotating…' : 'Rotate serial'}</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-// --- FORM MODALS ---
-
-function NewTaskModal({ users, customers: _customers, onClose, onCreated }) {
-  const [customer, setCustomer] = useState('')
-  const [location, setLocation] = useState('')
-  const [date, setDate] = useState(DEFAULT_TASK_DATE)
-  const [scheduledStart, setScheduledStart] = useState('')
-  const [scheduledEnd, setScheduledEnd] = useState('')
-  const [fee, setFee] = useState(150)
-  const [priority, setPriority] = useState('Normal')
-  const [assignedTo, setAssignedTo] = useState('')
-  const [error, setError] = useState('')
-
-  const submit = async (e) => {
-    e.preventDefault()
-    setError('')
-    try {
-      const res = await fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customer,
-          location,
-          date,
-          scheduled_start: scheduledStart,
-          scheduled_end: scheduledEnd,
-          fee,
-          priority,
-          assigned_to: assignedTo ? Number(assignedTo) : null,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || 'Could not create task.')
-      onCreated()
-    } catch (err) {
-      setError(err.message)
-    }
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>Create New Task / Work Order</h3>
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-          <input type="text" required placeholder="Customer Name" value={customer} onChange={(e) => setCustomer(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="text" required placeholder="Job Location / Address" value={location} onChange={(e) => setLocation(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <label style={{ flex: 1 }}>Start time<input type="time" value={scheduledStart} onChange={(e) => setScheduledStart(e.target.value)} /></label>
-            <label style={{ flex: 1 }}>End time<input type="time" value={scheduledEnd} onChange={(e) => setScheduledEnd(e.target.value)} /></label>
-          </div>
-          <input type="number" required placeholder="Service Fee ($)" value={fee} onChange={(e) => setFee(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <select value={priority} onChange={(e) => setPriority(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
-            {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
-          <select value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
-            <option value="">Unassigned</option>
-            {users.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
-          </select>
-          {error && <p role="alert" style={{ color: 'var(--danger, #ef4444)', margin: 0 }}>{error}</p>}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Create Task</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
-function NewCustomerModal({ onClose, onCreated }) {
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
-  const [billingAddress, setBillingAddress] = useState('')
-
-  const submit = async (e) => {
-    e.preventDefault()
-    try {
-      await fetchJson('/api/customers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, phone, billing_address: billingAddress }),
-      })
-      onCreated()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>Add New Customer</h3>
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-          <input type="text" required placeholder="Customer / Company Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="tel" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <textarea placeholder="Billing Address" value={billingAddress} onChange={(e) => setBillingAddress(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Customer</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
-function NewInventoryModal({ onClose, onCreated }) {
-  const [name, setName] = useState('')
-  const [quantity, setQuantity] = useState(1)
-  const [unitCost, setUnitCost] = useState(0)
-  const [purchasedBy, setPurchasedBy] = useState('')
-
-  const submit = async (e) => {
-    e.preventDefault()
-    try {
-      await fetchJson('/api/inventory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, quantity, unit_cost: unitCost, purchased_by: purchasedBy }),
-      })
-      onCreated()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>Add Equipment Expense</h3>
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-          <input type="text" required placeholder="Equipment Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required min="0" step="0.01" placeholder="Cost Each ($)" value={unitCost} onChange={(e) => setUnitCost(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="text" required placeholder="Personnel Who Purchased" value={purchasedBy} onChange={(e) => setPurchasedBy(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required min="1" placeholder="Quantity" value={quantity} onChange={(e) => setQuantity(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
-            <span>Total Pieces</span>
-            <strong>{quantity}</strong>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
-            <span>Total Cost</span>
-            <strong>${(quantity * unitCost).toFixed(2)}</strong>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Item</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
-function NewQuoteModal({ customers, onClose, onCreated }) {
-  const [title, setTitle] = useState('')
-  const [customerId, setCustomerId] = useState('')
-  const [itemDesc, setItemDesc] = useState('')
-  const [itemPrice, setItemPrice] = useState(100)
-
-  const submit = async (e) => {
-    e.preventDefault()
-    try {
-      await fetchJson('/api/quotes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title,
-          customer_id: customerId ? Number(customerId) : null,
-          items: [{ desc: itemDesc, qty: 1, price: itemPrice }],
-        }),
-      })
-      onCreated()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>Draft New Cost Estimate</h3>
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-          <input type="text" required placeholder="Quote / Project Title" value={title} onChange={(e) => setTitle(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }}>
-            <option value="">Select Customer (Optional)</option>
-            {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-          <input type="text" required placeholder="Line Item Description" value={itemDesc} onChange={(e) => setItemDesc(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="number" required min="0" max="1000000" step="0.01" placeholder="Estimated Price ($)" value={itemPrice} onChange={(e) => setItemPrice(Number(e.target.value))} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Quote</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
-function NewUserModal({ currentUser, onClose, onCreated }) {
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [skills, setSkills] = useState('')
-  const role = currentUser.role === 'superuser' ? 'admin' : 'worker'
-
-  const submit = async (e) => {
-    e.preventDefault()
-    try {
-      await fetchJson('/api/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          email,
-          password,
-          role,
-          skills: skills.split(',').map((s) => s.trim()).filter(Boolean),
-        }),
-      })
-      onCreated()
-    } catch (error) {
-      showToast(error.message, 'error')
-    }
-  }
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-        <h3>Add Team Member</h3>
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-          <input type="text" required placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="email" required placeholder="Work Email" value={email} onChange={(e) => setEmail(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <input type="password" required minLength="12" maxLength="200" placeholder="Initial Password (min 12 chars)" value={password} onChange={(e) => setPassword(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <p style={{ margin: 0, color: 'var(--text-muted)' }}>Account role: {role === 'admin' ? 'Administrator / Dispatcher' : 'Worker / Field Technician'}</p>
-          <input type="text" placeholder="Skills (comma separated, e.g. HVAC, Electrical)" value={skills} onChange={(e) => setSkills(e.target.value)} style={{ padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Create User</button>
-          </div>
-        </form>
-      </div>
+      {showNewTaskModal && <NewTaskModal users={users} onClose={() => setShowNewTaskModal(false)} onCreated={() => { setShowNewTaskModal(false); refreshData(); }} />}
+      {showNewCustomerModal && <NewCustomerModal onClose={() => setShowNewCustomerModal(false)} onCreated={() => { setShowNewCustomerModal(false); refreshData(); }} />}
+      {showNewInventoryModal && <NewInventoryModal onClose={() => setShowNewInventoryModal(false)} onCreated={() => { setShowNewInventoryModal(false); refreshData(); }} />}
+      {showNewQuoteModal && <NewQuoteModal customers={customers} onClose={() => setShowNewQuoteModal(false)} onCreated={() => { setShowNewQuoteModal(false); refreshData(); }} />}
+      {showNewUserModal && <NewUserModal currentUser={currentUser} onClose={() => setShowNewUserModal(false)} onCreated={() => { setShowNewUserModal(false); refreshData(); }} />}
     </div>
   )
 }
