@@ -1048,7 +1048,7 @@ export default function App() {
                       >{selectedRow.status === 'In Action' ? 'Complete task' : 'Start task'}</button>
                     )}
                     {(() => { const customer = customers.find((item) => item.id === selectedRow.customer_id || item.name === selectedRow.customer); return customer?.phone ? <a className="btn" href={`tel:${customer.phone}`}><Icon name="phone" size={16} />Call</a> : <button type="button" className="btn" disabled title="No phone number is on file"><Icon name="phone" size={16} />Call</button> })()}
-                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer><Icon name="location" size={16} />Directions</a>
+                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer|><Icon name="location" size={16} />Directions</a>
                     {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <button type="button" className="btn btn-danger" onClick={() => updateTaskFields(selectedRow.id, { status: 'Cancelled' })}>Cancel task</button>}
                   </div>
                   <button type="button" className="full-work-order-link" onClick={() => { setSelectedRowId(null); openTaskDetail(selectedRow.id) }}>Open full work order <Icon name="arrow" size={16} /></button>
