@@ -255,7 +255,9 @@ export const initDb = () => {
       delete_reason TEXT NOT NULL DEFAULT '',
       created_by INTEGER NOT NULL REFERENCES users(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      completed_at TEXT NOT NULL DEFAULT ''
+      completed_at TEXT NOT NULL DEFAULT '',
+      portal_expires_at INTEGER NOT NULL DEFAULT 0,
+      feedback_expires_at INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS task_checklists (
@@ -452,6 +454,11 @@ export const initDb = () => {
   addColumnIfMissing('tasks', 'pending_delete', 'INTEGER NOT NULL DEFAULT 0')
   addColumnIfMissing('tasks', 'delete_reason', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing('tasks', 'completed_at', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('tasks', 'portal_expires_at', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('tasks', 'feedback_expires_at', 'INTEGER NOT NULL DEFAULT 0')
+
+  db.exec("UPDATE users SET can_view_billing = 0, can_delete_records = 0 WHERE role = 'worker'")
+  db.exec("UPDATE users SET can_view_billing = 1, can_delete_records = 1 WHERE role IN ('admin', 'superuser')")
 
   const taskSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get()?.sql || ''
   if (/CHECK\s*\(\s*status\s+IN\s*\(\s*'live'\s*,\s*'done'\s*\)/i.test(taskSchema)) {

@@ -88,9 +88,10 @@ const bootstrapFirstOwner = async () => {
 
   const email = process.env.TASKIT_SUPERUSER_EMAIL?.trim()
   const password = process.env.TASKIT_SUPERUSER_PASSWORD
-  if (!email && !password) return
-  if (!email || !password || password.length < 12) {
-    throw new Error('Set both TASKIT_SUPERUSER_EMAIL and TASKIT_SUPERUSER_PASSWORD (at least 12 characters).')
+  const weakEmail = /(?:CHANGE_ME|example\.com|yourdomain\.com|admin@localhost)/i.test(email || '')
+  const weakPassword = /(?:CHANGE_ME|example|password123|admin123)/i.test(password || '')
+  if (!email || !password || password.length < 12 || weakEmail || weakPassword) {
+    throw new Error('Set secure TASKIT_SUPERUSER_EMAIL and TASKIT_SUPERUSER_PASSWORD values (at least 12 characters).')
   }
 
   await createUser({
@@ -1372,7 +1373,6 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   if (b.status && b.status !== existing.status) {
     const cust = existing.customer_id ? db.prepare('SELECT email FROM customers WHERE id = ? AND company_id = ?').get(existing.customer_id, req.user.company_id) : null
-    const event = nextStatus === 'Finished' ? 'task.completed' : `task.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`
     await sendCustomerNotification({ task: updated, event, recipientEmail: cust?.email || '' })
   }
 
