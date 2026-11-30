@@ -1,7 +1,18 @@
-import React, { useCallback, useState, useEffect } from 'react'
+import React, { lazy, Suspense, useCallback, useState, useEffect } from 'react'
 import taskitLogo from './assets/taskit-logo.jpg'
 import './taskit-ui.css'
 import { useToast } from './components/Toast.jsx'
+import HelpView from './views/HelpView.jsx'
+import ReportView from './views/ReportView.jsx'
+import InventoryView from './views/InventoryView.jsx'
+import TeamView from './views/TeamView.jsx'
+
+const LazyDatabaseInspector = lazy(() => import('./views/DatabaseInspector.jsx'))
+const LazyCompanyManagement = lazy(() => import('./views/CompanyManagement.jsx'))
+
+function ViewFallback({ label = 'Loading…' }) {
+  return <section className="card view-skeleton" role="status" aria-label={label}><div className="view-skeleton-line" /><div className="view-skeleton-line short" /><div className="view-skeleton-block" /></section>
+}
 
 const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
@@ -72,7 +83,11 @@ export default function App() {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
   })
   const [activeTab, setActiveTab] = useState('tasks')
-  const [theme, setTheme] = useState(localStorage.getItem('taskit_theme') || 'dark')
+  const [theme, setTheme] = useState(() => {
+    const storedTheme = localStorage.getItem('taskit_theme')
+    if (storedTheme === 'dark' || storedTheme === 'light' || storedTheme === 'high-contrast') return storedTheme
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+  })
   
   // Data States
   const [tasks, setTasks] = useState([])
@@ -135,11 +150,13 @@ export default function App() {
   const [confirmationClock, setConfirmationClock] = useState(0)
 
   // Offline banner
-  const [, setIsOnline] = useState(navigator.onLine)
+  const [isOnline, setIsOnline] = useState(navigator.onLine)
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     localStorage.setItem('taskit_theme', theme)
+    const themeMeta = document.querySelector('meta[name="theme-color"]')
+    if (themeMeta) themeMeta.setAttribute('content', theme === 'light' ? '#F5F5F6' : theme === 'high-contrast' ? '#000000' : '#0B0B0D')
   }, [theme])
 
   useEffect(() => {
@@ -706,12 +723,9 @@ export default function App() {
             <span className="account-name"><strong>{currentUser.name}</strong><small>{currentUser.role}</small></span>
             <Icon name="chevron" size={16} />
           </button>
-          <span className="sync-indicator" aria-live="polite">{dataLoading ? 'Syncing…' : lastSyncedAt ? `Synced ${syncAgeMinutes}m ago` : 'Not synced yet'}</span>
+          <span className="sync-indicator" aria-live="polite">{!isOnline ? 'Offline' : dataLoading ? 'Syncing…' : lastSyncedAt ? `Synced ${syncAgeMinutes}m ago` : 'Not synced yet'}</span>
           {userMenuOpen && <div className="user-menu">
-            <label htmlFor="theme-select">Appearance</label>
-            <select id="theme-select" value={theme} onChange={(event) => setTheme(event.target.value)}>
-              <option value="dark">Dark</option><option value="light">Light</option><option value="high-contrast">High contrast</option>
-            </select>
+            <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('settings') }}><Icon name="settings" size={16} />Settings</button>
             <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('help') }}><Icon name="help" size={16} />Help &amp; workflows</button>
             {currentUser.role === 'superuser' && <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('database') }}><Icon name="database" size={16} />Database</button>}
             {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
@@ -737,8 +751,7 @@ export default function App() {
             <button type="button" className="btn btn-primary new-task-button" onClick={() => setShowNewTaskModal(true)}><Icon name="plus" size={17} /><span>New task</span></button>
             <button type="button" className="mobile-account-button" aria-label="Open account menu" aria-expanded={userMenuOpen} onClick={() => setUserMenuOpen((open) => !open)}>{currentUser.name?.[0]?.toUpperCase()}</button>
             {userMenuOpen && <div className="mobile-user-menu">
-              <label htmlFor="mobile-theme-select">Appearance</label>
-              <select id="mobile-theme-select" value={theme} onChange={(event) => setTheme(event.target.value)}><option value="dark">Dark</option><option value="light">Light</option><option value="high-contrast">High contrast</option></select>
+              <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('settings') }}>Settings</button>
               <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('help') }}>Help &amp; workflows</button>
               {currentUser.role === 'superuser' && <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('database') }}>Database</button>}
               {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
@@ -1014,7 +1027,7 @@ export default function App() {
                         const statusLabel = task.status === 'Finished' ? 'Finished' : task.status === 'Cancelled' ? 'Cancelled' : overdue ? 'Overdue' : task.status === 'In Action' ? 'In progress' : !task.assigned_to && !task.assignee ? 'Needs technician' : 'Scheduled'
                         const statusTone = statusLabel === 'Overdue' ? 'overdue' : statusLabel === 'In progress' ? 'progress' : statusLabel === 'Needs technician' ? 'technician' : statusLabel === 'Cancelled' ? 'cancelled' : 'done'
                         return <button type="button" key={task.id} className={`task-mobile-card ${selectedRowId === task.id ? 'is-selected' : ''} ${task.priority === 'Urgent' ? 'is-urgent' : ''}`} onClick={() => selectTaskRow(task)}>
-                          <span className="mobile-task-top"><span>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))} · {task.scheduled_start || 'Time not set'}</span><span className={`task-status status-${statusTone}`}><i />{statusLabel}</span></span>
+                          <span className="mobile-task-top"><span>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))} · {task.scheduled_start || 'Time not set'}</span><span className={`task-status status-${statusTone}`}><i />{task.priority === 'Urgent' && statusLabel !== 'Overdue' ? `Urgent · ${statusLabel}` : statusLabel}</span></span>
                           <strong>{task.customer}</strong><small>{task.location || 'Address not provided'}</small>
                           <span className="mobile-task-bottom"><span>{task.assignee?.name || task.assignee_name || 'Unassigned'}</span><strong>{currentUser.role === 'worker' && !currentUser.can_view_billing ? 'Not available' : `$${Number(task.fee || 0).toFixed(2)}`}</strong></span>
                         </button>
@@ -1043,12 +1056,12 @@ export default function App() {
                     {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && (
                       <button
                         type="button"
-                        className="detail-primary-action"
+                        className="detail-primaryaction"
                         onClick={() => updateTaskFields(selectedRow.id, { status: selectedRow.status === 'In Action' ? 'Finished' : 'In Action' })}
                       >{selectedRow.status === 'In Action' ? 'Complete task' : 'Start task'}</button>
                     )}
                     {(() => { const customer = customers.find((item) => item.id === selectedRow.customer_id || item.name === selectedRow.customer); return customer?.phone ? <a className="btn" href={`tel:${customer.phone}`}><Icon name="phone" size={16} />Call</a> : <button type="button" className="btn" disabled title="No phone number is on file"><Icon name="phone" size={16} />Call</button> })()}
-                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer><Icon name="location" size={16} />Directions</a>
+                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer"><Icon name="location" size={16} />Directions</a>
                     {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <button type="button" className="btn btn-danger" onClick={() => updateTaskFields(selectedRow.id, { status: 'Cancelled' })}>Cancel task</button>}
                   </div>
                   <button type="button" className="full-work-order-link" onClick={() => { setSelectedRowId(null); openTaskDetail(selectedRow.id) }}>Open full work order <Icon name="arrow" size={16} /></button>
@@ -1100,7 +1113,11 @@ export default function App() {
         {activeTab === 'report' && <ReportView currentUser={currentUser} />}
 
         {activeTab === 'help' && <HelpView />}
-        {activeTab === 'database' && currentUser.role === 'superuser' && <DatabaseInspector />}
+        {activeTab === 'database' && currentUser.role === 'superuser' && (
+          <Suspense fallback={<ViewFallback />}>
+            <LazyDatabaseInspector />
+          </Suspense>
+        )}
       </main>
 
       <nav className="mobile-navigation" aria-label="Mobile navigation">
@@ -1118,174 +1135,17 @@ export default function App() {
             <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('help'); setSelectedTask(null) }}><Icon name="help" /><span>Help &amp; workflows</span></button>
             {currentUser.role === 'superuser' && <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('database'); setSelectedTask(null) }}><Icon name="database" /><span>Database</span></button>}
             <div className="mobile-theme-row"><span>Theme</span><div className="segmented-control compact-theme-control" role="group" aria-label="Theme">
-              {[['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High']].map(([value, label]) => <button key={value} type="button" aria-pressed={theme === value} className={theme === value ? 'selected' : ''} onClick={() => setTheme(value)}>{label}</button>)}
+              {[['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']].map(([value, label]) => <button key={value} type="button" aria-pressed={theme === value} className={theme === value ? 'selected' : ''} onClick={() => setTheme(value)}>{label}</button>)}
             </div></div>
             <button type="button" className="mobile-more-signout" onClick={handleLogout}>Sign out</button>
           </aside>
         </>
       )}
-      </div>
     </div>
   )
 }
 
 // --- SUBVIEWS & COMPONENTS ---
-
-function ReportView({ currentUser }) {
-  const [type, setType] = useState('bug')
-  const [subject, setSubject] = useState('')
-  const [description, setDescription] = useState('')
-  const [reports, setReports] = useState([])
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  const refreshReports = useCallback(async () => {
-    const response = await fetch('/api/reports')
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || 'Could not load reports.')
-    return data.reports || []
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    refreshReports()
-      .then((savedReports) => { if (active) setReports(savedReports) })
-      .catch((requestError) => { if (active) setError(requestError.message) })
-    return () => { active = false }
-  }, [refreshReports])
-
-  const submitReport = async (event) => {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setNotice('')
-    try {
-      const response = await fetch('/api/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, subject, description }),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not submit your report.')
-      setSubject('')
-      setDescription('')
-      setNotice('Your report was submitted.')
-      setReports(await refreshReports())
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div>
-        <h2>Report or Recommend</h2>
-        <p style={{ color: 'var(--text-muted)' }}>Report a bug or share an idea for improving TaskIT. Please avoid including passwords or other sensitive information.</p>
-      </div>
-      <form className="card" onSubmit={submitReport} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h3>Send feedback</h3>
-        {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
-        {notice && <p role="status" style={{ color: '#10b981', margin: 0 }}>{notice}</p>}
-        <div>
-          <label htmlFor="report-type">Type</label>
-          <select id="report-type" value={type} onChange={(event) => setType(event.target.value)}>
-            <option value="bug">Report a bug or problem</option>
-            <option value="suggestion">Recommend a change</option>
-          </select>
-        </div>
-        <div>
-          <label htmlFor="report-subject">Subject</label>
-          <input id="report-subject" maxLength="120" required style={{ color: '#000' }} value={subject} onChange={(event) => setSubject(event.target.value)} />
-        </div>
-        <div>
-          <label htmlFor="report-description">Details</label>
-          <textarea id="report-description" rows="5" maxLength="3000" required style={{ color: '#000' }} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened, what did you expect, and how can we reproduce it?" />
-        </div>
-        <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Sending…' : 'Submit report'}</button>
-      </form>
-
-      <div className="card">
-        <h3>{currentUser.role === 'superuser' ? 'Feedback from all companies' : currentUser.role === 'admin' ? 'Company feedback' : 'Your reports'}</h3>
-        <div className="table-container" style={{ marginTop: 12 }}>
-          <table>
-            <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
-            <tbody>
-              {reports.map((report) => (
-                <tr key={report.id}>
-                  <td>{report.created_at}</td>
-                  <td>{report.actor_name || 'System'}</td>
-                  <td><code>{report.action}</code></td>
-                  <td>{report.target_type} #{report.target_id || '-'}</td>
-                </tr>
-              ))}
-              {reports.length === 0 && <tr><td colSpan={currentUser.role === 'superuser' ? 7 : 6}>No reports have been submitted yet.</td></tr>}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function HelpView() {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div>
-        <h2>Help & Workflows</h2>
-        <p style={{ color: 'var(--text-muted)' }}>A guide to the main TaskIT processes. Menu items and controls depend on your account role.</p>
-      </div>
-      <div className="card">
-        <h3>1. Sign in and access your company</h3>
-        <ol>
-          <li>Sign in using the email and password issued for your account.</li>
-          <li>A worker creates an account using the registration serial for their company. A company admin reviews and approves the request before the worker can sign in.</li>
-          <li>A new company admin may need to replace a temporary password before continuing. Superusers must confirm their password again before opening protected controls.</li>
-        </ol>
-      </div>
-      <div className="card">
-        <h3>2. Review the Dashboard</h3>
-        <p>The Dashboard summarizes open and overdue work, finished jobs, revenue where permitted, and today’s assigned work. Today’s assignment list shows the worker or company admin, customer/company, task fee, location, time, and status. A worker only sees their own assignments and billing values may be hidden by their account permissions.</p>
-      </div>
-      <div className="card">
-        <h3>3. Create and complete a task</h3>
-        <ol>
-          <li>Open <strong>Tasks</strong> and choose <strong>New Task</strong>. Add the work date, customer, location, fee, and optional assignee, time, priority, and notes.</li>
-          <li>Open a job from its customer name to see its work order, update details, track time, add work notes or photos, manage parts, and collect a customer signature.</li>
-          <li>Use one of the three task statuses: <strong>In Action</strong> for active work, <strong>Cancelled</strong> for a stopped job, or <strong>Finished</strong> when the work is done.</li>
-          <li>Cancelled and Finished jobs leave the active Tasks page. Use the dedicated <strong>Cancelled Jobs</strong> and <strong>Finished Jobs</strong> buttons to open their separate pages.</li>
-          <li>Task rows are numbered from 1 within each page. The Time column follows Date; an empty time means no scheduled start/end was entered.</li>
-        </ol>
-      </div>
-      <div className="card">
-        <h3>4. Work with customers, expenses, and your team</h3>
-        <ul>
-          <li><strong>Expenses</strong> records equipment and supplies, including quantities and cost information.</li>
-          <li><strong>Team</strong> shows company accounts and, for authorized admins, worker approvals and password reset requests.</li>
-          <li><strong>Settings</strong> contains account security and the controls allowed for your role.</li>
-        </ul>
-      </div>
-      <div className="card">
-        <h3>5. Report a problem or recommend a change</h3>
-        <p>Open <strong>Report</strong>, choose Bug or Suggestion, enter a short subject and useful details, then submit. Include the steps that led to a bug and what you expected to happen. Do not include passwords, entrance codes, or private customer credentials. Company admins and superusers can review submissions from their company; workers can see their own submissions.</p>
-      </div>
-      <div className="card">
-        <h3>6. Superuser database and usage tools</h3>
-        <p>Only the superuser sees <strong>Database</strong> in the right side of the navigation. After recent password confirmation, the page provides SQLite table browsing, a SQL console, a safe database backup, and aggregate usage counts such as page views, logins, company accounts, and online sessions. An account is counted online when it has made an authenticated request within the last 10 minutes.</p>
-      </div>
-      <div className="card">
-        <h3>Search shortcut</h3>
-        <p>Press <strong>Ctrl+F</strong> (or <strong>⌘F</strong> on Mac) to open TaskIT’s search for tasks, customers, addresses, and workers.</p>
-      </div>
-      <div className="card">
-        <h3>User story: from a new work order to a finished job</h3>
-        <p>A company admin signs in and checks today’s assignments on the Dashboard. They open Tasks, create a job for a customer, enter the service location and task fee, set a date and time, and assign an available worker. The worker signs in, opens the job from Tasks, checks the customer and location, and starts the time tracker when work begins. During the visit, the worker records progress, adds any relevant photos or parts, and keeps the job marked In Action. After the work is complete, the worker records the final details, clocks out, and changes the status to Finished. The job moves to Finished Jobs so the active task list stays focused on ongoing work. If the assignment cannot proceed, the user marks it Cancelled and it moves to Cancelled Jobs instead. The admin can then review the finished job and fee, while either user can send a Report if the workflow needs correction or improvement.</p>
-      </div>
-    </div>
-  )
-}
 
 function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) {
   const showToast = useToast()
@@ -1625,114 +1485,15 @@ export function DispatchView({ tasks, users: _users, onOpenTask }) {
   )
 }
 
-function CrmView({ customers, onRefresh: _onRefresh, onNewCustomer }) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2>Customer Directory & Sites</h2>
-        <button className="btn btn-primary" onClick={onNewCustomer}>+ New Customer</button>
-      </div>
-      <div className="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Contact</th>
-              <th>Billing Address</th>
-              <th>Service Sites</th>
-            </tr>
-          </thead>
-          <tbody>
-            {customers.map((c) => (
-              <tr key={c.id}>
-                <td><strong>{c.name}</strong></td>
-                <td>{c.email || c.phone || 'N/A'}</td>
-                <td>{c.billing_address || 'N/A'}</td>
-                <td>{c.sites?.length || 0} locations</td>
-              </tr>
-            ))}
-
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
-function InventoryView({ items, onRefresh, onNewItem }) {
-  const updateStock = async (id, quantity) => {
-    try {
-      await fetchJson(`/api/inventory/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quantity }),
-      })
-      await onRefresh()
-    } catch (error) {
-      alert(error.message)
-    }
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2>Equipment Expenses</h2>
-        <button className="btn btn-primary" onClick={onNewItem}>+ Add Equipment Expense</button>
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(180px, 1fr))', gap: 12 }}>
-        <div className="card" style={{ margin: 0 }}>
-          <small style={{ color: 'var(--text-muted)' }}>Total Pieces</small>
-          <h3 style={{ margin: '4px 0 0' }}>{items.reduce((sum, item) => sum + Number(item.quantity || 0), 0)}</h3>
-        </div>
-        <div className="card" style={{ margin: 0 }}>
-          <small style={{ color: 'var(--text-muted)' }}>Total Cost</small>
-          <h3 style={{ margin: '4px 0 0' }}>${items.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_cost || 0), 0).toFixed(2)}</h3>
-        </div>
-      </div>
-      <div className="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th>Equipment Name</th>
-              <th>Cost Each</th>
-              <th>Personnel Who Purchased</th>
-              <th>Quantity</th>
-              <th>Total Pieces</th>
-              <th>Total Cost</th>
-              <th>Adjust</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((i) => (
-              <tr key={i.id}>
-                <td><strong>{i.name}</strong></td>
-                <td>${Number(i.unit_cost).toFixed(2)}</td>
-                <td>{i.purchased_by || '-'}</td>
-                <td>{i.quantity}</td>
-                <td>{i.quantity}</td>
-                <td>${(Number(i.quantity) * Number(i.unit_cost)).toFixed(2)}</td>
-                <td style={{ display: 'flex', gap: 4 }}>
-                  <button className="btn btn-sm" onClick={() => updateStock(i.id, Math.max(0, i.quantity - 1))}>-1</button>
-                  <button className="btn btn-sm" onClick={() => updateStock(i.id, i.quantity + 1)}>+1</button>
-                </td>
-              </tr>
-            ))}
-
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
 export function QuotesView({ quotes, customers: _customers, onRefresh, onNewQuote }) {
+  const showToast = useToast()
   const convertQuote = async (id) => {
     try {
       await fetchJson(`/api/quotes/${id}/convert`, { method: 'POST' })
-      alert('Converted directly to active task!')
+      showToast('Converted directly to active task!')
       await onRefresh()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -1870,8 +1631,9 @@ function DashboardAdminQueues({ workerRequests, passwordRequests, onRefresh }) {
   )
 }
 
-function TeamView({ users, currentUser, workerRequests, passwordRequests, onRefresh, onNewUser }) {
+function LegacyTeamView({ users, currentUser, workerRequests, passwordRequests, onRefresh, onNewUser }) {
   const [teamError, setTeamError] = useState('')
+  const showToast = useToast()
 
   const toggleActive = async (user) => {
     try {
@@ -1893,7 +1655,7 @@ function TeamView({ users, currentUser, workerRequests, passwordRequests, onRefr
       const response = await fetch(url, { method: 'POST' })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Could not issue a temporary password.')
-      window.alert(`Temporary password (shown once): ${data.temporaryPassword}\nShare it privately. The worker must change it at sign-in.`)
+      showToast(`Temporary password (shown once): ${data.temporaryPassword}. Share it privately. The worker must change it at sign-in.`, 'info')
       onRefresh()
     } catch (error) {
       setTeamError(error.message)
@@ -2475,6 +2237,8 @@ function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }
     && !String(column.type || '').toUpperCase().includes('BLOB')
   ))
   const [values, setValues] = useState(() => Object.fromEntries(
+    editableColumns.map((column) => [column.name, row?.[column.name] == null ? '' : String(row[column.name])]),
+  ))
 
   const submit = (event) => {
     event.preventDefault()
@@ -2504,7 +2268,7 @@ function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
         <h3>{mode === 'add' ? 'Add database row' : 'Edit database row'}</h3>
-        {error && <p role="alert" style={{ color: '#ef4444' }}>{error}</p>}
+        {error && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{error}</p>}
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16 }}>
           {editableColumns.map((column) => (
             <label key={column.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -2540,6 +2304,7 @@ function CompanyManagement() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const showToast = useToast()
 
   const loadCompanies = useCallback(async () => {
     try {
@@ -2668,8 +2433,8 @@ function CompanyManagement() {
           <label>Temporary admin password<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.temporaryPassword}</code></label>
           <label>Worker registration serial<code style={{ display: 'block', overflowWrap: 'anywhere', padding: 8, background: 'var(--bg-elevated)' }}>{credentials.serial}</code></label>
           <div className="invite-actions">
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => copyCompanyInvite('admin')}>Copy Admin Invite</button>
-            <button type="button" className="btn btn-sm" onClick={() => copyCompanyInvite('worker', credentials.serial)}>Copy Worker Invite</button>
+            <button type="button" className="btn btn-primary" onClick={() => copyCompanyInvite('admin')}>Copy Admin Invite</button>
+            <button type="button" className="btn" onClick={() => copyCompanyInvite('worker', credentials.serial)}>Copy Worker Invite</button>
           </div>
           <small style={{ color: 'var(--text-muted)' }}>The temporary password and serial are shown only now. The admin must change the password at first sign-in.</small>
         </div>
@@ -2724,9 +2489,12 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
   const [totpSetup, setTotpSetup] = useState(null)
   const [totpVerifyCode, setTotpVerifyCode] = useState('')
   const [serialError, setSerialError] = useState('')
+
   const [serialBusy, setSerialBusy] = useState(false)
   const [confirmSerialRotation, setConfirmSerialRotation] = useState(false)
   const [copyNotice, setCopyNotice] = useState('')
+
+  const showToast = useToast()
 
   const saveSettings = async () => {
     try {
@@ -2735,10 +2503,10 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ company_name: companyName, brand_color: brandColor, webhook_url: webhookUrl }),
       })
-      alert('Settings saved!')
+      showToast('Settings saved!')
       await onRefresh()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -2746,7 +2514,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
     try {
       setTotpSetup(await fetchJson('/api/auth/2fa/setup', { method: 'POST' }))
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -2757,11 +2525,11 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: totpVerifyCode }),
       })
-      alert('2FA enabled successfully!')
+      showToast('2FA enabled successfully!')
       setTotpSetup(null)
       await onRefresh()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -2796,7 +2564,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+    <div className="stack-lg">
       <h2>System Settings & Hardening</h2>
 
       {/* 2FA Card */}
@@ -2805,9 +2573,9 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
         {currentUser.totp_enabled ? (
           <p style={{ color: '#10b981' }}>2FA is active on your account.</p>
         ) : totpSetup ? (
-          <div style={{ marginTop: 8 }}>
+          <div className="mt-sm">
             <p>Secret: <code>{totpSetup.secret}</code></p>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Enter this secret into Google Authenticator or 1Password.</p>
+            <p className="muted">Enter this secret into Google Authenticator or 1Password.</p>
             <input
               type="text"
               placeholder="6-digit code"
@@ -2824,9 +2592,9 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
 
       {/* Company Branding & Webhooks */}
       {currentUser.role === 'superuser' && (
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card stack-md">
           <h3>Worker registration serial</h3>
-          <p style={{ color: 'var(--text-muted)', margin: 0 }}>Share this serial privately with workers. A company admin still has to approve each registration. Rotating it invalidates the previous serial.</p>
+          <p className="muted">Share this serial privately with workers. A company admin still has to approve each registration. Rotating it invalidates the previous serial.</p>
           {serialError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{serialError}</p>}
           {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
           {companySerial && <code style={{ overflowWrap: 'anywhere', padding: 10, background: 'var(--bg-elevated)' }}>{companySerial}</code>}
@@ -2839,9 +2607,13 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
           {companySerial && <small style={{ color: 'var(--text-muted)' }}>This value is shown only once in this session. Generate a new serial if it is lost.</small>}
         </div>
       )}
-      {currentUser.role === 'superuser' && <CompanyManagement />}
       {currentUser.role === 'superuser' && (
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <Suspense fallback={<ViewFallback />}>
+          <LazyCompanyManagement />
+        </Suspense>
+      )}
+      {currentUser.role === 'superuser' && (
+        <div className="card stack-md">
           <h3>Company Branding & Outgoing Webhooks</h3>
           <div>
             <label style={{ fontSize: '0.85rem' }}>Company Display Name</label>
@@ -2855,7 +2627,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
             <label style={{ fontSize: '0.85rem' }}>Webhook URL (Slack, Discord, Zapier)</label>
             <input type="text" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://hooks.slack.com/..." style={{ width: '100%', padding: 8, marginTop: 4, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)' }} />
           </div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <div className="row mt-sm">
             <button className="btn btn-primary" onClick={saveSettings}>Save Settings</button>
           </div>
         </div>
@@ -2992,7 +2764,7 @@ function NewCustomerModal({ onClose, onCreated }) {
       })
       onCreated()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -3031,7 +2803,7 @@ function NewInventoryModal({ onClose, onCreated }) {
       })
       onCreated()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -3082,7 +2854,7 @@ function NewQuoteModal({ customers, onClose, onCreated }) {
       })
       onCreated()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -3131,7 +2903,7 @@ function NewUserModal({ currentUser, onClose, onCreated }) {
       })
       onCreated()
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
