@@ -1,10 +1,35 @@
 import React, { useCallback, useState, useEffect } from 'react'
 import taskitLogo from './assets/taskit-logo.jpg'
+import './taskit-ui.css'
 
 const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
 const DEFAULT_TASK_DATE = new Date().toISOString().slice(0, 10)
 const DASHBOARD_TODAY = new Date().toISOString().slice(0, 10)
+
+const ICON_PATHS = {
+  dashboard: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /></>,
+  tasks: <><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3 6h.01M3 12h.01M3 18h.01" /></>,
+  expenses: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z" /><path d="M4 6h13M4 18h13" /></>,
+  team: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="10" cy="7" r="4" /><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
+  reports: <><path d="M4 19V5M4 19h17" /><path d="m7 15 4-4 3 2 6-7" /></>,
+  settings: <><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z" transform="translate(-1 -1)" /></>,
+  help: <><circle cx="12" cy="12" r="9" /><path d="M9.6 9a2.5 2.5 0 1 1 4.3 1.8c-1.1 1.1-1.9 1.3-1.9 3" /><path d="M12 17h.01" /></>,
+  database: <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
+  search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" /></>,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
+  plus: <><path d="M12 5v14M5 12h14" /></>,
+  chevron: <path d="m8 10 4 4 4-4" />,
+  close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+  location: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  phone: <path d="M5 4h3l2 5-2 1.5a15 15 0 0 0 5.5 5.5L15 14l5 2v3c0 1.1-.9 2-2 2C10 21 3 14 3 6c0-1.1.9-2 2-2Z" />,
+  arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
+}
+
+function Icon({ name, size = 18 }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">{ICON_PATHS[name]}</svg>
+}
 
 const fetchJson = async (url, options) => {
   const response = await fetch(url, options)
@@ -35,6 +60,12 @@ export default function App() {
   const [settings, setSettings] = useState({})
   const [dataLoading, setDataLoading] = useState(false)
   const [dataError, setDataError] = useState('')
+  const [lastSyncedAt, setLastSyncedAt] = useState(null)
+  const [syncAgeMinutes, setSyncAgeMinutes] = useState(0)
+  const [taskToday] = useState(() => {
+    const date = new Date()
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  })
   const [activeTab, setActiveTab] = useState('tasks')
   const [theme, setTheme] = useState(localStorage.getItem('taskit_theme') || 'dark')
   
@@ -55,6 +86,12 @@ export default function App() {
   const [assignmentPaused, setAssignmentPaused] = useState(false)
   const [auditLogs, setAuditLogs] = useState([])
   const [taskPage, setTaskPage] = useState('active')
+  const [taskQuickFilter, setTaskQuickFilter] = useState('all')
+  const [taskSummaryFilter, setTaskSummaryFilter] = useState(null)
+  const [selectedRowId, setSelectedRowId] = useState(null)
+  const [assignmentValue, setAssignmentValue] = useState('')
+  const [taskActionError, setTaskActionError] = useState('')
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
   
   // Search modal (Ctrl+F)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -109,12 +146,17 @@ export default function App() {
     }
   }, [])
 
-  // Ctrl+F Global Search
+  // Ctrl/Cmd+K global search, Escape closes task details.
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setSearchOpen((prev) => !prev)
+      }
+      if (e.key === 'Escape') {
+        setSelectedRowId(null)
+        setUserMenuOpen(false)
+        setSearchOpen(false)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -195,12 +237,20 @@ export default function App() {
         }
       }))
     }
+    setLastSyncedAt(Date.now())
     setDataLoading(false)
   }, [currentUser, superuserVerified])
 
   useEffect(() => {
     Promise.resolve().then(refreshData)
   }, [refreshData])
+
+  useEffect(() => {
+    if (!lastSyncedAt) return undefined
+    const updateSyncAge = () => setSyncAgeMinutes(Math.floor((Date.now() - lastSyncedAt) / 60000))
+    const timer = window.setInterval(updateSyncAge, 60000)
+    return () => window.clearInterval(timer)
+  }, [lastSyncedAt])
 
   const selectedTaskId = selectedTask?.id
   const pendingAdminCount = currentUser?.role === 'admin' ? workerRequests.length + passwordRequests.length : 0
@@ -211,6 +261,27 @@ export default function App() {
   const overdueJobs = openJobs
     .filter((task) => task.date < DASHBOARD_TODAY)
     .sort((first, second) => first.date.localeCompare(second.date))
+  const taskSummaryCards = [
+    { id: 'today', label: 'Scheduled today', value: openJobs.filter((task) => task.date === taskToday).length, tone: 'scheduled' },
+    { id: 'unassigned', label: 'Need a technician', value: openJobs.filter((task) => !task.assigned_to && !task.assignee).length, tone: 'technician' },
+    { id: 'progress', label: 'In progress', value: openJobs.filter((task) => task.status === 'In Action').length, tone: 'progress' },
+    { id: 'overdue', label: 'Overdue', value: openJobs.filter((task) => task.date < taskToday).length, tone: 'overdue' },
+  ]
+  const selectedRow = tasks.find((task) => task.id === selectedRowId)
+  const taskRows = tasks.filter((task) => {
+    const matchesPage = taskPage === 'active'
+      ? !['Finished', 'Cancelled'].includes(task.status)
+      : task.status === (taskPage === 'cancelled' ? 'Cancelled' : 'Finished')
+    if (!matchesPage) return false
+    if (taskSummaryFilter === 'today' && task.date !== taskToday) return false
+    if (taskSummaryFilter === 'unassigned' && (task.assigned_to || task.assignee)) return false
+    if (taskSummaryFilter === 'progress' && task.status !== 'In Action') return false
+    if (taskSummaryFilter === 'overdue' && !(task.date < taskToday)) return false
+    if (taskQuickFilter === 'today' && task.date !== taskToday) return false
+    if (taskQuickFilter === 'unassigned' && (task.assigned_to || task.assignee)) return false
+    if (taskQuickFilter === 'urgent' && task.priority !== 'Urgent') return false
+    return true
+  }).sort((first, second) => first.date.localeCompare(second.date) || (first.scheduled_start || '').localeCompare(second.scheduled_start || ''))
   const currentAssignment = todayAssignments.length
     ? todayAssignments[assignmentSlide % todayAssignments.length]
     : null
@@ -423,6 +494,28 @@ export default function App() {
     }
   }
 
+  const updateTaskFields = async (id, fields) => {
+    setTaskActionError('')
+    try {
+      await fetchJson(`/api/tasks/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fields),
+      })
+      await refreshData()
+      return true
+    } catch (error) {
+      setTaskActionError(error.message)
+      return false
+    }
+  }
+
+  const selectTaskRow = (task) => {
+    setSelectedRowId(task.id)
+    setAssignmentValue(String(task.assigned_to || task.assignee?.id || ''))
+    setTaskActionError('')
+  }
+
   const openDashboardTask = async (id) => {
     setActiveTab('tasks')
     await openTaskDetail(id)
@@ -576,176 +669,78 @@ export default function App() {
     )
   }
 
-  const TAB_CONFIG = [
-    { id: 'dashboard', label: 'Dashboard' },
-    { id: 'tasks',     label: 'Tasks'     },
-    { id: 'inventory', label: 'Expenses'  },
-    { id: 'team',      label: 'Team'      },
-    { id: 'settings',  label: 'Settings'  },
-    { id: 'reports',   label: 'Reports',  spacer: true },
-    { id: 'help',      label: 'Help'      },
+  const navigation = [
+    { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+    { id: 'tasks', label: 'Tasks', icon: 'tasks' },
+    { id: 'inventory', label: 'Expenses', icon: 'expenses' },
+    { id: 'team', label: 'Team', icon: 'team' },
+    { id: 'report', label: 'Reports', icon: 'reports' },
   ]
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', background: 'var(--bg-primary)' }}>
-
-      {/* ── Top Navbar ───────────────────────────────── */}
-      <header className="app-topbar" style={{
-        background: 'var(--bg-surface)',
-        borderBottom: '1px solid var(--border-color)',
-        padding: '0 28px',
-        height: 56,
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        position: 'sticky',
-        top: 0,
-        zIndex: 20,
-        boxShadow: 'var(--shadow-xs)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <img
-              src={taskitLogo}
-              alt="TaskIT"
-              style={{ height: 34, width: 'auto', objectFit: 'contain', borderRadius: 6, display: 'block' }}
-            />
-            <div className="workspace-heading">
-              <span className={currentUser.role === 'superuser' ? 'workspace-context owner-context' : 'workspace-context'}>
-                <span>{settings.company_name || 'Active workspace'}</span>
-                <small>{currentUser.role === 'superuser' ? 'Owner workspace' : 'Active workspace'}</small>
-              </span>
-            </div>
-          </div>
-
-          {/* Search pill */}
-          <button
-            onClick={() => setSearchOpen(true)}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 10,
-              padding: '7px 14px', borderRadius: 8,
-              background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
-              color: 'var(--text-muted)', fontSize: '0.85rem', cursor: 'pointer',
-              minWidth: 200,
-            }}
-          >
-            <span>Search</span>
-            <span style={{ flex: 1 }}>Search…</span>
-            <kbd style={{ fontSize: '0.72rem', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 4, padding: '1px 5px', color: 'var(--text-subtle)' }}>⌘K</kbd>
-          </button>
+    <div className="taskit-shell">
+      <aside className="taskit-sidebar">
+        <div className="sidebar-brand">
+          <img src={taskitLogo} alt="TaskIT" />
+          <div><strong>TaskIT</strong><span>Owner workspace</span></div>
         </div>
-
-        {/* Right controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {/* Notifications */}
-          <button className="btn btn-sm" style={{ position: 'relative' }} onClick={async () => {
-            try {
-              await fetchJson('/api/notifications/read-all', { method: 'POST' })
-              setNotifications(notifications.map((n) => ({ ...n, is_read: 1 })))
-            } catch (error) {
-              alert(error.message)
-            }
-          }}>
-            🔔
-            {notifications.filter((n) => !n.is_read).length > 0 && (
-              <span style={{
-                position: 'absolute', top: 2, right: 2,
-                background: 'var(--brand-color)', color: '#fff',
-                borderRadius: 99, padding: '0 4px', fontSize: '0.65rem', fontWeight: 700,
-                lineHeight: '14px', minWidth: 14, textAlign: 'center',
-              }}>
-                {notifications.filter((n) => !n.is_read).length}
-              </span>
-            )}
+        <nav className="sidebar-nav" aria-label="Main navigation">
+          {navigation.map((item) => (
+            <button key={item.id} type="button" className={`sidebar-link ${activeTab === item.id ? 'active' : ''}`} aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => { setActiveTab(item.id); setSelectedTask(null); setSelectedRowId(null); if (item.id === 'tasks') setTaskPage('active') }}>
+              <Icon name={item.icon} /><span>{item.label}</span>
+              {item.id === 'team' && pendingAdminCount > 0 && <span className="nav-count" aria-label={`${pendingAdminCount} pending admin actions`}>{pendingAdminCount}</span>}
+            </button>
+          ))}
+        </nav>
+        <button type="button" className={`sidebar-link sidebar-settings ${activeTab === 'settings' ? 'active' : ''}`} aria-current={activeTab === 'settings' ? 'page' : undefined} onClick={() => { setActiveTab('settings'); setSelectedTask(null); setSelectedRowId(null) }}><Icon name="settings" /><span>Settings</span></button>
+        <div className="sidebar-account">
+          <button type="button" className="account-trigger" aria-expanded={userMenuOpen} aria-label={`Account menu for ${currentUser.name}`} onClick={() => setUserMenuOpen((open) => !open)}>
+            <span className="account-avatar">{currentUser.name?.[0]?.toUpperCase()}</span>
+            <span className="account-name"><strong>{currentUser.name}</strong><small>{currentUser.role}</small></span>
+            <Icon name="chevron" size={16} />
           </button>
-
-          {/* Theme */}
-          <select value={theme} onChange={(e) => setTheme(e.target.value)} style={{
-            padding: '5px 8px', borderRadius: 7, fontSize: '0.82rem',
-            background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
-          }}>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-            <option value="high-contrast">Contrast</option>
-          </select>
-
-          {/* User chip */}
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 8,
-            padding: '5px 12px', borderRadius: 8,
-            background: 'var(--bg-elevated)', border: '1px solid var(--border-color)',
-            fontSize: '0.82rem',
-          }}>
-            <span style={{
-              width: 24, height: 24, borderRadius: '50%',
-              background: 'var(--brand-soft)', color: 'var(--brand-color)',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              fontWeight: 700, fontSize: '0.75rem',
-            }}>
-              {currentUser.name?.[0]?.toUpperCase()}
-            </span>
-            <span style={{ fontWeight: 500 }}>{currentUser.name}</span>
-            <span style={{ color: 'var(--text-subtle)', textTransform: 'capitalize' }}>· {currentUser.role}</span>
-          </div>
-
-          {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && (
-            <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">
-              {confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}
-            </span>
-          )}
-
-          <button className="btn btn-sm" onClick={handleLogout}>Sign out</button>
+          <span className="sync-indicator" aria-live="polite">{dataLoading ? 'Syncing…' : lastSyncedAt ? `Synced ${syncAgeMinutes}m ago` : 'Not synced yet'}</span>
+          {userMenuOpen && <div className="user-menu">
+            <label htmlFor="theme-select">Appearance</label>
+            <select id="theme-select" value={theme} onChange={(event) => setTheme(event.target.value)}>
+              <option value="dark">Dark</option><option value="light">Light</option><option value="high-contrast">High contrast</option>
+            </select>
+            <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('help') }}><Icon name="help" size={16} />Help &amp; workflows</button>
+            {currentUser.role === 'superuser' && <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('database') }}><Icon name="database" size={16} />Database</button>}
+            {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
+            <button type="button" onClick={handleLogout}>Sign out</button>
+          </div>}
         </div>
-      </header>
+      </aside>
 
-      {/* ── Tab Navigation ───────────────────────────── */}
-      <nav className="app-nav" style={{
-        background: 'var(--bg-surface)',
-        borderBottom: '1px solid var(--border-color)',
-        padding: '0 28px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 2,
-        overflowX: 'auto',
-      }}>
-        {TAB_CONFIG.map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => { setActiveTab(tab.id); setSelectedTask(null); if (tab.id === 'tasks') setTaskPage?.('active') }}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 6,
-              padding: '11px 14px',
-              background: 'none', border: 'none', cursor: 'pointer',
-              borderBottom: activeTab === tab.id ? '2px solid var(--brand-color)' : '2px solid transparent',
-              color: activeTab === tab.id ? 'var(--text-main)' : 'var(--text-muted)',
-              fontWeight: activeTab === tab.id ? 600 : 400,
-              fontSize: '0.875rem',
-              whiteSpace: 'nowrap',
-              transition: 'color 150ms',
-              marginLeft: tab.spacer ? 'auto' : 0,
-            }}
-          >
-            <span>{tab.label}</span>
-            {tab.id === 'team' && pendingAdminCount > 0 && <span className="nav-count" aria-label={`${pendingAdminCount} pending admin actions`}>{pendingAdminCount}</span>}
-          </button>
-        ))}
-        {currentUser.role === 'superuser' && (
-          <button
-            onClick={() => { setActiveTab('database'); setSelectedTask(null) }}
-            style={{
-              padding: '11px 14px',
-              background: 'none', border: 'none', cursor: 'pointer',
-              borderBottom: activeTab === 'database' ? '2px solid var(--brand-color)' : '2px solid transparent',
-              color: activeTab === 'database' ? 'var(--text-main)' : 'var(--text-muted)',
-              fontWeight: activeTab === 'database' ? 600 : 400,
-              fontSize: '0.875rem', whiteSpace: 'nowrap', transition: 'color 150ms',
-            }}
-          >Database</button>
-        )}
-      </nav>
+      <div className="taskit-main-area">
+        <header className="taskit-topbar">
+          <label className="global-search" aria-label="Search tasks, customers, and team">
+            <Icon name="search" />
+            <input type="search" readOnly placeholder="Search tasks, customers, team..." onFocus={() => setSearchOpen(true)} onClick={() => setSearchOpen(true)} />
+            <kbd>Ctrl K</kbd>
+          </label>
+          <div className="topbar-actions">
+            <button type="button" className="icon-button notification-button" aria-label={`Notifications, ${notifications.filter((item) => !item.is_read).length} unread`} onClick={async () => {
+              try {
+                await fetchJson('/api/notifications/read-all', { method: 'POST' })
+                setNotifications(notifications.map((item) => ({ ...item, is_read: 1 })))
+              } catch (error) { alert(error.message) }
+            }}><Icon name="bell" />{notifications.some((item) => !item.is_read) && <span className="notification-count">{notifications.filter((item) => !item.is_read).length}</span>}</button>
+            <button type="button" className="btn btn-primary new-task-button" onClick={() => setShowNewTaskModal(true)}><Icon name="plus" size={17} /><span>New task</span></button>
+            <button type="button" className="mobile-account-button" aria-label="Open account menu" aria-expanded={userMenuOpen} onClick={() => setUserMenuOpen((open) => !open)}>{currentUser.name?.[0]?.toUpperCase()}</button>
+            {userMenuOpen && <div className="mobile-user-menu">
+              <label htmlFor="mobile-theme-select">Appearance</label>
+              <select id="mobile-theme-select" value={theme} onChange={(event) => setTheme(event.target.value)}><option value="dark">Dark</option><option value="light">Light</option><option value="high-contrast">High contrast</option></select>
+              <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('help') }}>Help &amp; workflows</button>
+              {currentUser.role === 'superuser' && <button type="button" onClick={() => { setUserMenuOpen(false); setActiveTab('database') }}>Database</button>}
+              {currentUser.role === 'superuser' && superuserVerified && confirmationMinutesLeft !== null && <span className={`sudo-session-indicator ${confirmationMinutesLeft ? '' : 'expired'}`} role="status">{confirmationMinutesLeft ? `Database confirmed · ${confirmationMinutesLeft}m` : 'Database confirmation may need renewal'}</span>}
+              <button type="button" onClick={handleLogout}>Sign out</button>
+            </div>}
+          </div>
+        </header>
 
-      {/* ── Workspace ────────────────────────────────── */}
-      <main className="app-main" style={{ flex: 1, padding: '28px 32px', maxWidth: 1440, margin: '0 auto', width: '100%' }}>
+      <main className="app-main">
         {dataLoading && <p className="data-status" role="status">Loading workspace data…</p>}
         {dataError && <div className="data-error" role="alert"><span>{dataError}</span><button type="button" className="btn btn-sm" onClick={refreshData}>Retry</button></div>}
         {/* DASHBOARD */}
@@ -931,64 +926,106 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: TASKS */}
         {activeTab === 'tasks' && !selectedTask && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2>{taskPage === 'active' ? 'Field Tasks & Work Orders' : taskPage === 'cancelled' ? 'Cancelled Jobs' : 'Finished Jobs'}</h2>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {taskPage !== 'active' && <button className="btn" onClick={() => setTaskPage('active')}>← Back to Tasks</button>}
-                {taskPage === 'active' && <>
-                  <button className="btn" onClick={() => setTaskPage('cancelled')}>Cancelled Jobs</button>
-                  <button className="btn" onClick={() => setTaskPage('finished')}>Finished Jobs</button>
-                </>}
-                <button className="btn btn-primary" onClick={() => setShowNewTaskModal(true)}>+ New Task</button>
+          <section className="tasks-view">
+            <header className="tasks-heading">
+              <div><p className="page-eyebrow">FIELD OPERATIONS</p><h1>Tasks</h1><p>{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${taskToday}T12:00:00`))}</p></div>
+            </header>
+
+            <div className="task-summary-grid" aria-label="Task summary">
+              {taskSummaryCards.map((card) => (
+                <button key={card.id} type="button" className={`task-summary-card tone-${card.tone} ${taskSummaryFilter === card.id ? 'selected' : ''}`} aria-pressed={taskSummaryFilter === card.id} onClick={() => { setTaskPage('active'); setTaskQuickFilter('all'); setTaskSummaryFilter(taskSummaryFilter === card.id ? null : card.id) }}>
+                  <span>{card.label}</span><strong>{card.value}</strong>
+                </button>
+              ))}
+            </div>
+
+            <div className="task-controls">
+              <div className="segmented-control" role="group" aria-label="Task status view">
+                {[['active', 'Active'], ['finished', 'Finished'], ['cancelled', 'Cancelled']].map(([value, label]) => <button key={value} type="button" aria-pressed={taskPage === value} className={taskPage === value ? 'selected' : ''} onClick={() => { setTaskPage(value); setTaskSummaryFilter(null); setSelectedRowId(null) }}>{label}</button>)}
+              </div>
+              <div className="segmented-control quick-filters" role="group" aria-label="Quick filters">
+                {[['all', 'All'], ['today', 'Today'], ['unassigned', 'Unassigned'], ['urgent', 'Urgent']].map(([value, label]) => <button key={value} type="button" aria-pressed={taskQuickFilter === value} className={taskQuickFilter === value ? 'selected' : ''} onClick={() => { setTaskQuickFilter(value); setTaskSummaryFilter(null) }}>{label}</button>)}
               </div>
             </div>
-            
-            <div className="table-container">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Date</th>
-                    <th>Time</th>
-                    <th>Priority</th>
-                    <th>Status</th>
-                    <th>Customer & Location</th>
-                    <th>Fee</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tasks.filter((task) => taskPage === 'active'
-                    ? !['Finished', 'Cancelled'].includes(task.status)
-                    : task.status === (taskPage === 'cancelled' ? 'Cancelled' : 'Finished')).map((t, index) => (
-                    <tr key={t.id}>
-                      <td>{index + 1}</td>
-                      <td>{t.date}</td>
-                      <td>{t.scheduled_start || t.scheduled_end ? `${t.scheduled_start || '—'} - ${t.scheduled_end || '—'}` : '—'}</td>
-                      <td>
-                        <span className={`badge badge-${t.priority.toLowerCase()}`}>{t.priority}</span>
-                      </td>
-                      <td>
-                        <span className={`status-badge status-${t.status.toLowerCase().replace(/\s+/g, '-')}`}>{t.status}</span>
-                      </td>
-                      <td>
-                        <button type="button" className="btn btn-sm" onClick={() => openTaskDetail(t.id)} title={`Open job ${t.id}`}><strong>{t.customer}</strong></button>
-                        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{t.location}</div>
-                      </td>
-                      <td>${Number(t.fee).toFixed(2)}</td>
-                    </tr>
-                  ))}
-                  {tasks.filter((task) => taskPage === 'active'
-                    ? !['Finished', 'Cancelled'].includes(task.status)
-                    : task.status === (taskPage === 'cancelled' ? 'Cancelled' : 'Finished')).length === 0 && (
-                    <tr><td colSpan="7">No {taskPage === 'active' ? 'active' : taskPage} jobs found.</td></tr>
-                  )}
-                </tbody>
-              </table>
+
+            <div className={`task-page-layout ${selectedRow ? 'has-detail' : ''}`}>
+              <div className="task-list-column">
+                {dataLoading && tasks.length === 0 ? (
+                  <div className="task-skeleton-list" role="status" aria-label="Loading tasks">{Array.from({ length: 5 }, (_, index) => <div className="task-skeleton-row" key={index}><i /><i /><i /><i /></div>)}</div>
+                ) : dataError ? (
+                  <div className="task-inline-error" role="alert"><span>{dataError}</span><button type="button" className="btn btn-primary" onClick={refreshData}>Retry</button></div>
+                ) : taskRows.length === 0 ? (
+                  <div className="task-empty-state"><span className="empty-mark" aria-hidden="true"><Icon name="tasks" size={22} /></span><h2>{tasks.length ? 'No tasks match these filters' : 'Nothing on the board yet'}</h2><p>{tasks.length ? 'Try another view or clear the quick filters.' : 'Create a task to get the next visit on the schedule.'}</p><button type="button" className="btn btn-primary" onClick={() => setShowNewTaskModal(true)}>Create your first task</button></div>
+                ) : (
+                  <>
+                    <div className="task-table-wrap">
+                      <table className="task-table">
+                        <thead><tr><th>Time</th><th>Status</th><th>Customer &amp; location</th><th>Assigned</th><th className="fee-heading">Fee</th></tr></thead>
+                        <tbody onKeyDown={(event) => {
+                          if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
+                          event.preventDefault()
+                          const rows = [...event.currentTarget.querySelectorAll('[data-task-id]')]
+                          const currentIndex = rows.indexOf(document.activeElement)
+                          rows[Math.max(0, Math.min(rows.length - 1, currentIndex + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+                        }}>
+                          {taskRows.map((task) => {
+                            const overdue = task.status !== 'Finished' && task.status !== 'Cancelled' && task.date < taskToday
+                            const statusLabel = task.status === 'Finished' ? 'Finished' : task.status === 'Cancelled' ? 'Cancelled' : overdue ? 'Overdue' : task.status === 'In Action' ? 'In progress' : !task.assigned_to && !task.assignee ? 'Needs technician' : 'Scheduled'
+                            const statusTone = statusLabel === 'Overdue' ? 'overdue' : statusLabel === 'In progress' ? 'progress' : statusLabel === 'Needs technician' ? 'technician' : statusLabel === 'Cancelled' ? 'cancelled' : 'done'
+                            const time = task.scheduled_start || task.scheduled_end ? `${task.scheduled_start || 'Flexible'}${task.scheduled_end ? ` – ${task.scheduled_end}` : ''}` : 'Time not set'
+                            return <tr key={task.id} data-task-id={task.id} tabIndex={0} aria-selected={selectedRowId === task.id} className={`${selectedRowId === task.id ? 'is-selected' : ''} ${task.priority === 'Urgent' ? 'is-urgent' : task.priority === 'High' ? 'is-high-priority' : ''}`} onClick={() => selectTaskRow(task)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectTaskRow(task) } }}>
+                              <td><strong>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))}</strong><small>{time}</small></td>
+                              <td><span className={`task-status status-${statusTone}`}><i />{task.priority === 'Urgent' && statusLabel !== 'Overdue' ? `Urgent · ${statusLabel}` : statusLabel}</span></td>
+                              <td className="customer-cell"><strong>{task.customer}</strong><small>{task.location || 'Address not provided'}</small></td>
+                              <td>{task.assignee?.name || task.assignee_name || 'Unassigned'}</td>
+                              <td className="fee-cell">{currentUser.role === 'worker' && !currentUser.can_view_billing ? 'Not available' : `$${Number(task.fee || 0).toFixed(2)}`}</td>
+                            </tr>
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="task-mobile-list">
+                      {taskRows.map((task) => {
+                        const overdue = task.status !== 'Finished' && task.status !== 'Cancelled' && task.date < taskToday
+                        const statusLabel = task.status === 'Finished' ? 'Finished' : task.status === 'Cancelled' ? 'Cancelled' : overdue ? 'Overdue' : task.status === 'In Action' ? 'In progress' : !task.assigned_to && !task.assignee ? 'Needs technician' : 'Scheduled'
+                        const statusTone = statusLabel === 'Overdue' ? 'overdue' : statusLabel === 'In progress' ? 'progress' : statusLabel === 'Needs technician' ? 'technician' : statusLabel === 'Cancelled' ? 'cancelled' : 'done'
+                        return <button type="button" key={task.id} className={`task-mobile-card ${selectedRowId === task.id ? 'is-selected' : ''} ${task.priority === 'Urgent' ? 'is-urgent' : ''}`} onClick={() => selectTaskRow(task)}>
+                          <span className="mobile-task-top"><span>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(`${task.date}T12:00:00`))} · {task.scheduled_start || 'Time not set'}</span><span className={`task-status status-${statusTone}`}><i />{statusLabel}</span></span>
+                          <strong>{task.customer}</strong><small>{task.location || 'Address not provided'}</small>
+                          <span className="mobile-task-bottom"><span>{task.assignee?.name || task.assignee_name || 'Unassigned'}</span><strong>{currentUser.role === 'worker' && !currentUser.can_view_billing ? 'Not available' : `$${Number(task.fee || 0).toFixed(2)}`}</strong></span>
+                        </button>
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {selectedRow && <>
+                <button type="button" className="detail-sheet-backdrop" aria-label="Close task details" onClick={() => setSelectedRowId(null)} />
+                <aside className="task-detail-panel" aria-labelledby="task-detail-title">
+                  <header className="detail-panel-header"><span className={`task-status status-${selectedRow.status === 'Finished' ? 'done' : selectedRow.status === 'Cancelled' ? 'cancelled' : selectedRow.date < taskToday ? 'overdue' : selectedRow.status === 'In Action' ? 'progress' : selectedRow.assigned_to || selectedRow.assignee ? 'done' : 'technician'}`}><i />{selectedRow.status === 'Finished' ? 'Finished' : selectedRow.status === 'Cancelled' ? 'Cancelled' : selectedRow.date < taskToday ? 'Overdue' : selectedRow.status === 'In Action' ? 'In progress' : selectedRow.assigned_to || selectedRow.assignee ? 'Scheduled' : 'Needs technician'}</span><button type="button" className="icon-button" aria-label="Close task details" onClick={() => setSelectedRowId(null)}><Icon name="close" /></button></header>
+                  <h2 id="task-detail-title">{selectedRow.customer}</h2>
+                  <p className="detail-address"><Icon name="location" size={16} />{selectedRow.location || 'Address not provided'}</p>
+                  <p className="detail-time"><Icon name="clock" size={16} />{new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(`${selectedRow.date}T12:00:00`))} · {selectedRow.scheduled_start || 'Time not set'}{selectedRow.scheduled_end ? ` – ${selectedRow.scheduled_end}` : ''}</p>
+                  <ol className="task-progress-list" aria-label="Task progress">
+                    {['Created', 'Waiting for technician', 'On the way', 'Finished and paid'].map((step, index) => {
+                      const completedIndex = selectedRow.status === 'Finished' ? 3 : selectedRow.status === 'In Action' ? 2 : selectedRow.assigned_to || selectedRow.assignee ? 1 : 0
+                      return <li key={step} className={index <= completedIndex ? 'complete' : ''}><span className="progress-step-mark">{index <= completedIndex ? '✓' : ''}</span><span>{step}</span></li>
+                    })}
+                  </ol>
+                  {taskActionError && <p className="task-action-error" role="alert">{taskActionError}</p>}
+                  {['admin', 'superuser'].includes(currentUser.role) && selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <form className="assign-form" onSubmit={async (event) => { event.preventDefault(); if (!assignmentValue) return; if (await updateTaskFields(selectedRow.id, { assigned_to: Number(assignmentValue) })) setSelectedRowId(selectedRow.id) }}><label htmlFor="assign-technician">Assign technician</label><select id="assign-technician" value={assignmentValue} onChange={(event) => setAssignmentValue(event.target.value)}><option value="">Choose a technician</option>{users.filter((user) => user.role === 'worker' && user.active).map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select><button type="submit" className="btn btn-primary">Assign technician</button></form>}
+                  <div className="detail-action-row">
+                    {(() => { const customer = customers.find((item) => item.id === selectedRow.customer_id || item.name === selectedRow.customer); return customer?.phone ? <a className="btn" href={`tel:${customer.phone}`}><Icon name="phone" size={16} />Call</a> : <button type="button" className="btn" disabled title="No phone number is on file"><Icon name="phone" size={16} />Call</button> })()}
+                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer"><Icon name="location" size={16} />Directions</a>
+                    {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <button type="button" className="btn btn-danger" onClick={() => updateTaskFields(selectedRow.id, { status: 'Cancelled' })}>Cancel task</button>}
+                  </div>
+                  <button type="button" className="full-work-order-link" onClick={() => { setSelectedRowId(null); openTaskDetail(selectedRow.id) }}>Open full work order <Icon name="arrow" size={16} /></button>
+                </aside>
+              </>}
             </div>
-          </div>
+          </section>
         )}
 
         {/* TASK DETAILS MODAL / VIEW */}
@@ -1036,7 +1073,12 @@ export default function App() {
         {activeTab === 'database' && currentUser.role === 'superuser' && <DatabaseInspector />}
       </main>
 
-      {/* Global Search Modal (Ctrl+F) */}
+      <nav className="mobile-navigation" aria-label="Mobile navigation">
+        {navigation.map((item) => <button key={item.id} type="button" className={activeTab === item.id ? 'active' : ''} aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => { setActiveTab(item.id); setSelectedTask(null); setSelectedRowId(null) }}><Icon name={item.icon} size={18} /><span>{item.label}</span></button>)}
+        <button type="button" className={activeTab === 'settings' ? 'active' : ''} aria-current={activeTab === 'settings' ? 'page' : undefined} onClick={() => { setActiveTab('settings'); setSelectedTask(null); setSelectedRowId(null) }}><Icon name="settings" size={18} /><span>Settings</span></button>
+      </nav>
+
+      {/* Global Search Modal (Ctrl/Cmd+K) */}
       {searchOpen && (
         <div className="modal-overlay" onClick={() => setSearchOpen(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
@@ -1148,6 +1190,7 @@ export default function App() {
           </form>
         </div>
       )}
+      </div>
     </div>
   )
 }

@@ -1,0 +1,77 @@
+:root {
+  color-scheme: dark;
+  --bg-primary: #0B0B0D;
+  --bg-sidebar: #0E0E11;
+  --bg-surface: #151518;
+  --bg-elevated: #1B1B20;
+  --border-color: #26262B;
+  --text-main: #F4F4F5;
+  --text-muted: #A1A1AA;
+  --text-subtle: #8A8A92;
+  --accent: #F97316;
+  --accent-hover: #EA580C;
+  --accent-soft: rgba(249, 115, 22, 0.12);
+  --brand-color: var(--accent);
+  --brand-hover: var(--accent-hover);
+  --brand-soft: var(--accent-soft);
+  --status-overdue: #F87171;
+  --status-progress: #60A5FA;
+  --status-technician: #FBBF24;
+  --status-done: #34D399;
+  --status-overdue-ink: #F87171;
+  --status-progress-ink: #60A5FA;
+  --status-technician-ink: #FBBF24;
+  --status-done-ink: #34D399;
+  --radius-sm: 10px;
+  --radius-md: 11px;
+  --radius-lg: 12px;
+  --shadow-xs: none;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.3);
+  --transition: 150ms ease;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-primary: #F5F5F6;
+  --bg-sidebar: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F0F0F2;
+  --border-color: #DFDFE3;
+  --text-main: #18181B;
+  --text-muted: #52525B;
+  --text-subtle: #71717A;
+  --accent: #F97316;
+  --accent-hover: #EA580C;
+  --accent-soft: rgba(249, 115, 22, 0.12);
+  --brand-color: var(--accent);
+  --brand-hover: var(--accent-hover);
+  --brand-soft: var(--accent-soft);
+  --status-overdue-ink: #B91C1C;
+  --status-progress-ink: #1D4ED8;
+  --status-technician-ink: #92400E;
+  --status-done-ink: #047857;
+  --shadow-xs: none;
+  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.04);
+  --shadow-md: 0 12px 32px rgba(24, 24, 27, 0.12);
+}
+
+[data-theme="high-contrast"] {
+  color-scheme: dark;
+  --bg-primary: #000000;
+  --bg-sidebar: #000000;
+  --bg-surface: #0A0A0A;
+  --bg-elevated: #141414;
+  --border-color: #FFFFFF;
+  --text-main: #FFFFFF;
+  --text-muted: #D4D4D4;
+  --text-subtle: #A3A3A3;
+  --accent: #F97316;
+  --brand-color: var(--accent);
+  --brand-hover: #FB923C;
+  --brand-soft: rgba(249, 115, 22, 0.2);
+  --status-overdue-ink: #F87171;
+  --status-progress-ink: #60A5FA;
+  --status-technician-ink: #FBBF24;
+  --status-done-ink: #34D399;
+}
