@@ -31,8 +31,12 @@ function Icon({ name, size = 18 }) {
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">{ICON_PATHS[name]}</svg>
 }
 
-const fetchJson = async (url, options) => {
-  const response = await fetch(url, options)
+const fetchJson = async (url, options = {}) => {
+  const response = await fetch(url, {
+    ...options,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`)
   return data
@@ -1058,7 +1062,7 @@ export default function App() {
         {/* TAB 5: SETTINGS & OPERATIONS */}
         {activeTab === 'settings' && (
           <SettingsView
-            currentUser={currentUser}
+            currentUser={ currentUser}
             settings={settings}
             auditLogs={auditLogs}
             onRefresh={refreshData}
@@ -1692,7 +1696,7 @@ export function DispatchView({ tasks, users: _users, onOpenTask }) {
   )
 }
 
-export function CrmView({ customers, onRefresh: _onRefresh, onNewCustomer }) {
+function CrmView({ customers, onRefresh: _onRefresh, onNewCustomer }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2334,7 +2338,7 @@ function DatabaseInspector() {
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>Database access requires a fresh password confirmation every 15 minutes.</p>
           {reauthError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{reauthError}</p>}
           <input type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
-          <button type="submit" className="btn btn-primary" disabled={reauthBusy}>{reauthBusy ? 'Confirming…' : 'Confirm password'}</button>
+          <button type="submit" className="btn btn-primary" disabled={reauthBusy}>{reauthBusy ? 'Confirming…' : 'Confirm and continue'}</button>
         </form>
       ) : (
         <div className="db-inspector-layout" style={{ alignItems: 'start' }}>
@@ -2766,12 +2770,12 @@ function CompanyManagement() {
       </div>
       {serialRotationTarget && (
         <div className="modal-overlay" onClick={() => setSerialRotationTarget(null)}>
-          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="company-serial-dialog-title" onClick={(event) => event.stopPropagation()}>
-            <h3 id="company-serial-dialog-title">Rotate {serialRotationTarget.name}'s serial?</h3>
+          <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="workspace-serial-dialog-title" onClick={(event) => event.stopPropagation()}>
+            <h3 id="workspace-serial-dialog-title">Rotate the workspace serial?</h3>
             <p>The existing serial will immediately stop working for new worker registrations. Workers who already registered are not affected.</p>
             <div className="sudo-actions">
               <button type="button" className="btn" onClick={() => setSerialRotationTarget(null)} disabled={busy}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={() => rotateSerial(serialRotationTarget)} disabled={busy}>{busy ? 'Rotating…' : 'Rotate serial'}</button>
+              <button type="button" className="btn btn-primary" onClick={rotateCompanySerial} disabled={busy}>{busy ? 'Rotating…' : 'Rotate serial'}</button>
             </div>
           </div>
         </div>
@@ -2947,7 +2951,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
                     <td>{log.target_type} #{log.target_id || '-'}</td>
                   </tr>
                 ))}
-                {auditLogs.length === 0 && <tr><td colSpan={4}>No audit logs found.</td></tr>}
+                {auditLogs.length === 0 && <tr><td colSpan={currentUser.role === 'superuser' ? 7 : 6}>No audit logs found.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -2959,8 +2963,8 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
             <h3 id="workspace-serial-dialog-title">Rotate the workspace serial?</h3>
             <p>The existing serial will immediately stop working for new worker registrations. Workers who already registered are not affected.</p>
             <div className="sudo-actions">
-              <button type="button" className="btn" onClick={() => setConfirmSerialRotation(false)} disabled={serialBusy}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={rotateCompanySerial} disabled={serialBusy}>{serialBusy ? 'Rotating…' : 'Rotate serial'}</button>
+              <button type="button" className="btn" onClick={() => setConfirmSerialRotation(false)} disabled={busy}>Cancel</button>
+              <button type="button" className="btn btn-primary" onClick={rotateCompanySerial} disabled={busy}>{busy ? 'Rotating…' : 'Rotate serial'}</button>
             </div>
           </div>
         </div>

@@ -24,3 +24,7 @@ Keep `.env` values and database backups private. Use HTTPS in production and bac
 - `npm start` serves the production frontend and API on `PORT` (default `3001`).
 - `npm test` runs the unit, security, and API authorization tests using a temporary database.
 - `npm run lint` checks the project source.
+
+## Audit Phase 1 Security
+
+API responses are marked `no-store`, the service worker never caches `/api/` responses, cookies are HTTP-only/same-site, and production cookies require HTTPS. Set `TASKIT_APP_ORIGIN` to the exact deployed HTTPS origin and set `TRUST_PROXY=true` only behind a trusted proxy. Keep `.env`, `TASKIT_SUPERUSER_PASSWORD`, database backups, registration serials, SMTP credentials, webhook secrets, and TOTP recovery data private. Rotate secrets if exposure is suspected.

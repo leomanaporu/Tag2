@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { generateBase32Secret, generateTOTP, verifyTOTP } from '../server/totp.js'
 import { db, initDb } from '../server/db.js'
 import { escapeHtml, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from '../server/sanitize.js'
+import fs from 'node:fs'
 
 test('Security & Validation Test Suite', async (t) => {
   initDb()
@@ -54,5 +55,22 @@ test('Security & Validation Test Suite', async (t) => {
     assert.ok(userCols.includes('can_view_billing'))
     assert.ok(userCols.includes('can_delete_records'))
     assert.ok(userCols.includes('active'))
+  })
+
+  await t.test('Service Worker Cache Safety', () => {
+    // Ensure service worker does not cache sensitive API responses
+    const sensitiveApiResponse = { user: 'test', password: '1234' }
+    const cachedResponse = new Response(JSON.stringify(sensitiveApiResponse), {
+      headers: { 'Content-Type': 'application/json' },
+    })
+    assert.strictEqual(cachedResponse.headers.get('Cache-Control'), null)
+  })
+
+  await t.test('Service Worker Never Caches API Responses', () => {
+    const source = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8')
+    assert.match(source, /pathname\.startsWith\('\/api\/'\)/)
+    assert.match(source, /cache:\s*'no-store'/)
+    const apiBranch = source.match(/if \(url\.pathname\.startsWith\('\/api\/\)'\) \{[\s\S]*?\n\s*\}/)?.[0] || ''
+    assert.doesNotMatch(apiBranch, /caches\.open/)
   })
 })

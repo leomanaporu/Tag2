@@ -44,6 +44,7 @@ export const db = openDatabase(databasePath)
 db.exec('PRAGMA journal_mode = WAL;')
 db.exec('PRAGMA foreign_keys = ON;')
 db.exec('PRAGMA busy_timeout = 5000;')
+db.exec('PRAGMA secure_delete = ON;')
 
 const addColumnIfMissing = (table, column, definition) => {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)
@@ -357,6 +358,15 @@ export const initDb = () => {
       ip_address TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS totp_recovery_codes (
+      id INTEGER PRIMARY KEY,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      used_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `)
 
   // Safe migrations for existing databases
@@ -375,6 +385,8 @@ export const initDb = () => {
   addColumnIfMissing('users', 'company_serial_verified', 'INTEGER NOT NULL DEFAULT 1')
   addColumnIfMissing('users', 'google_subject', 'TEXT')
   addColumnIfMissing('users', 'google_email_verified', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('users', 'totp_pending_secret', 'TEXT')
+  addColumnIfMissing('users', 'totp_last_step', 'INTEGER NOT NULL DEFAULT 0')
 
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google_subject_unique ON users(google_subject) WHERE google_subject IS NOT NULL')
 
@@ -724,4 +736,20 @@ export const getSettingsMap = (companyId = getDefaultCompanyId()) => {
   if (!companyId) return {}
   const rows = db.prepare('SELECT key, value FROM company_settings WHERE company_id = ?').all(companyId)
   return Object.fromEntries(rows.map((r) => [r.key, r.value]))
+}
+
+export const getPublicSettings = (companyId = getDefaultCompanyId()) => {
+  const map = getSettingsMap(companyId)
+  return Object.fromEntries(['company_name', 'brand_color', 'company_logo', 'company_address', 'company_tax_id', 'currency']
+    .filter((key) => key in map)
+    .map((key) => [key, map[key]]))
+}
+
+export const getRoleSettings = (companyId, role) => {
+  if (role === 'worker') return getPublicSettings(companyId)
+  const map = getSettingsMap(companyId)
+  const result = getPublicSettings(companyId)
+  for (const key of ['webhook_url', 'webhook_events']) if (key in map) result[key] = map[key]
+  result.smtp_pass_set = Boolean(map.smtp_pass)
+  return result
 }

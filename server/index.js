@@ -6,7 +6,7 @@ import path from 'node:path'
 import express from 'express'
 import helmet from 'helmet'
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
-import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databasePath } from './db.js'
+import { db, initDb, getDefaultCompanyId, getSettingsMap, getRoleSettings, projectRoot, databasePath } from './db.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
@@ -148,7 +148,7 @@ const sanitizeUser = (u) => ({
   hourly_rate: Number(u.hourly_rate || 0),
   totp_enabled: Boolean(u.totp_enabled),
   can_view_billing: Boolean(u.can_view_billing),
-  can_delete_records: Boolean(u.can_delete_records),
+  can_delete_records: Boolean(u.can_view_billing),
   company_id: u.company_id,
   created_at: u.created_at,
 })
@@ -339,16 +339,30 @@ const collectSqlRows = (statement, maxRows) => {
       truncated = true
       break
     }
-    rows.push(Object.fromEntries(Object.entries(row).map(([key, value]) => [
-      key,
-      Buffer.isBuffer(value) ? `[BLOB ${value.length} bytes]` : value,
-    ])))
+    rows.push(Object.fromEntries(Object.entries(row).map(([key, value]) => {
+      if (isSensitiveDbColumn(key)) return [key, value == null ? value : '[REDACTED]']
+      return [key, Buffer.isBuffer(value) ? `[BLOB ${value.length} bytes]` : value]
+    })))
   }
   return { rows, truncated }
 }
 
 const app = express()
-app.set('trust proxy', 1)
+const appOrigin = String(process.env.TASKIT_APP_ORIGIN || '').trim().replace(/\/$/, '')
+app.use((req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || !req.path.startsWith('/api/')) return next()
+  const origin = req.headers.origin
+  if (!origin) return next()
+  let allowed = false
+  try {
+    allowed = appOrigin ? origin === appOrigin : new URL(origin).host === req.headers.host
+  } catch {
+    allowed = false
+  }
+  if (!allowed) return res.status(403).json({ error: 'Cross-origin API requests are not allowed.' })
+  next()
+})
+app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false)
 app.disable('x-powered-by')
 
 // 1. Strict Security Headers
@@ -356,8 +370,8 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
       imgSrc: ["'self'", "data:", "blob:"],
       connectSrc: ["'self'"],
@@ -424,6 +438,11 @@ const publicPortalLimiter = rateLimit({
   legacyHeaders: false,
 })
 
+app.use('/api/', (req, res, next) => {
+  res.set('Cache-Control', 'no-store, max-age=0')
+  res.set('Pragma', 'no-cache')
+  next()
+})
 app.use('/api/', generalApiLimiter)
 
 // --- AUTH & SECURITY (#31 - #37) ---
@@ -470,7 +489,7 @@ app.post('/api/auth/google', loginLimiter, async (req, res) => {
     const token = createSession(user.id, req)
     setSessionCookie(res, token)
     logAudit({ actorUserId: user.id, action: 'auth.google_login', targetType: 'user', targetId: user.id, ipAddress: req.ip })
-    res.json({ user: sanitizeUser(user), settings: getSettingsMap(user.company_id) })
+    res.json({ user: sanitizeUser(user), settings: getRoleSettings(user.company_id, user.role) })
   } catch (error) {
     console.warn('Google credential verification failed:', error.message)
     return res.status(401).json({ error: 'Google sign-in could not be verified.' })
@@ -584,7 +603,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const token = createSession(user.id, req)
   setSessionCookie(res, token)
   logAudit({ actorUserId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ipAddress: req.ip })
-  res.json({ user: sanitizeUser(user), settings: getSettingsMap(user.company_id) })
+  res.json({ user: sanitizeUser(user), settings: getRoleSettings(user.company_id, user.role) })
 })
 
 app.post('/api/auth/reauth', loginLimiter, requireAuth, async (req, res) => {
@@ -653,7 +672,7 @@ app.post('/api/auth/logout', requireAuth, (req, res) => {
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({
     user: req.user,
-    settings: getSettingsMap(req.user.company_id),
+    settings: getRoleSettings(req.user.company_id, req.user.role),
     superuserReauthRequired: req.user.role === 'superuser' && !req.superuserVerified,
   })
 })
@@ -706,7 +725,7 @@ app.delete('/api/auth/sessions/:prefix', requireAuth, (req, res) => {
 
 app.post('/api/auth/2fa/setup', requireAuth, (req, res) => {
   const secret = generateBase32Secret()
-  db.prepare('UPDATE users SET totp_secret = ? WHERE id = ?').run(secret, req.user.id)
+  db.prepare('UPDATE users SET totp_pending_secret = ?, totp_last_step = 0 WHERE id = ?').run(secret, req.user.id)
   const issuer = encodeURIComponent(getSettingsMap(req.user.company_id).company_name || 'TaskIT')
   const account = encodeURIComponent(req.user.email)
   res.json({
@@ -717,17 +736,20 @@ app.post('/api/auth/2fa/setup', requireAuth, (req, res) => {
 
 app.post('/api/auth/2fa/enable', requireAuth, (req, res) => {
   const code = sanitizeString(req.body?.code, 10)
-  const user = db.prepare('SELECT totp_secret FROM users WHERE id = ?').get(req.user.id)
-  if (!user?.totp_secret || !verifyTOTP(user.totp_secret, code)) {
+  const user = db.prepare('SELECT totp_pending_secret, totp_last_step FROM users WHERE id = ?').get(req.user.id)
+  if (!user?.totp_pending_secret || !verifyTOTP(user.totp_pending_secret, code)) {
     return res.status(400).json({ error: 'Invalid verification code.' })
   }
-  db.prepare('UPDATE users SET totp_enabled = 1 WHERE id = ?').run(req.user.id)
+  const step = Math.floor(Date.now() / 30_000)
+  if (Number(user.totp_last_step || 0) >= step) return res.status(400).json({ error: 'This 2FA setup code was already used.' })
+  db.prepare('UPDATE users SET totp_secret = ?, totp_pending_secret = NULL, totp_enabled = 1, totp_last_step = ? WHERE id = ?')
+    .run(user.totp_pending_secret, step, req.user.id)
   logAudit({ actorUserId: req.user.id, action: 'auth.2fa_enabled', targetType: 'user', targetId: req.user.id })
   res.json({ ok: true })
 })
 
 app.post('/api/auth/2fa/disable', requireAuth, (req, res) => {
-  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?').run(req.user.id)
+  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = 0 WHERE id = ?').run(req.user.id)
   logAudit({ actorUserId: req.user.id, action: 'auth.2fa_disabled', targetType: 'user', targetId: req.user.id })
   res.json({ ok: true })
 })
@@ -1853,7 +1875,7 @@ app.get('/api/audit-log', requireAuth, requireRole('superuser', 'admin'), (req, 
 })
 
 app.get('/api/settings', requireAuth, (req, res) => {
-  res.json({ settings: getSettingsMap(req.user.company_id) })
+  res.json({ settings: getRoleSettings(req.user.company_id, req.user.role) })
 })
 
 app.put('/api/settings', requireAuth, requireRole('superuser'), (req, res) => {
@@ -1882,7 +1904,7 @@ app.put('/api/settings', requireAuth, requireRole('superuser'), (req, res) => {
     }
   }
   logAudit({ actorUserId: req.user.id, action: 'settings.updated', targetType: 'settings' })
-  res.json({ settings: getSettingsMap(req.user.company_id) })
+  res.json({ settings: getRoleSettings(req.user.company_id, req.user.role) })
 })
 
 const requireDatabaseInspector = [requireAuth, requireRole('superuser'), requireRecentSuperuserConfirmation]
@@ -2145,8 +2167,15 @@ app.post('/api/admin/db/query', (req, res) => {
   if (type !== 'SELECT' && req.body?.confirmWrite !== true) {
     return res.status(400).json({ error: 'Set confirmWrite to true to run a database write.' })
   }
-  if (type !== 'SELECT' && /\baudit_log\b/i.test(sql)) {
-    return res.status(403).json({ error: 'The audit log is protected from SQL Console writes.' })
+  if (type !== 'SELECT' && /\b(DROP|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX)\b/i.test(sql)) {
+    return res.status(403).json({ error: 'Destructive SQL operations are not allowed.' })
+  }
+  if (type === 'UPDATE' && /\busers\b/i.test(sql) && new RegExp(`\\b(?:role\\s*=\\s*['\"]?(?!superuser)|active\\s*=\\s*0)`, 'i').test(sql)) {
+    const targetsCurrentSuperuser = /\busers\b[^;]*\bWHERE\b[^;]*\bid\s*=\s*${req.user.id}\b/i.test(sql)
+    if (targetsCurrentSuperuser) return res.status(403).json({ error: 'You cannot demote or deactivate your current superuser account.' })
+  }
+  if (type === 'UPDATE' && /\bcompanies\b/i.test(sql) && /\bactive\s*=\s*0/i.test(sql)) {
+    return res.status(400).json({ error: 'Workspace deactivation is not allowed through SQL Console.' })
   }
 
   const startedAt = performance.now()

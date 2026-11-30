@@ -1,4 +1,4 @@
-const CACHE_NAME = 'taskit-cache-v2'
+const CACHE_NAME = 'taskit-cache-v3'
 const PRECACHE = ['/', '/index.html', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
@@ -19,6 +19,13 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return
   const url = new URL(event.request.url)
 
+  // API responses may contain authenticated or workspace-private data.
+  // Always reach the network and never write API responses to Cache Storage.
+  if (url.pathname.startsWith('/api/')) {
+    event.respondWith(fetch(event.request, { cache: 'no-store' }))
+    return
+  }
+
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
@@ -30,22 +37,6 @@ self.addEventListener('fetch', (event) => {
           return response
         })
         .catch(async () => (await caches.match(event.request)) || caches.match('/index.html'))
-    )
-    return
-  }
-
-  // Cache navigation and static assets; network-first for /api/
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(event.request)
-        .then((res) => {
-          if (res.status === 200 && (url.pathname.includes('/tasks') || url.pathname.includes('/me'))) {
-            const copy = res.clone()
-            caches.open(CACHE_NAME).then((c) => c.put(event.request, copy))
-          }
-          return res
-        })
-        .catch(() => caches.match(event.request))
     )
     return
   }
