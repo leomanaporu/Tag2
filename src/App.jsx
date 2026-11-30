@@ -1,6 +1,7 @@
 import React, { useCallback, useState, useEffect } from 'react'
 import taskitLogo from './assets/taskit-logo.jpg'
 import './taskit-ui.css'
+import { useToast } from './components/Toast.jsx'
 
 const STATUSES = ['In Action', 'Cancelled', 'Finished']
 const PRIORITIES = ['Low', 'Normal', 'High', 'Urgent']
@@ -96,6 +97,8 @@ export default function App() {
   const [assignmentValue, setAssignmentValue] = useState('')
   const [taskActionError, setTaskActionError] = useState('')
   const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
+  const showToast = useToast()
   
   // Search modal (Ctrl+F)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -476,7 +479,7 @@ export default function App() {
     try {
       await fetchJson('/api/auth/logout', { method: 'POST' })
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     } finally {
       setCurrentUser(null)
       setSelectedTask(null)
@@ -494,7 +497,7 @@ export default function App() {
       const data = await fetchJson(`/api/tasks/${id}`)
       setSelectedTask(data.task)
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
     }
   }
 
@@ -729,7 +732,7 @@ export default function App() {
               try {
                 await fetchJson('/api/notifications/read-all', { method: 'POST' })
                 setNotifications(notifications.map((item) => ({ ...item, is_read: 1 })))
-              } catch (error) { alert(error.message) }
+              } catch (error) { showToast(error.message, 'error') }
             }}><Icon name="bell" />{notifications.some((item) => !item.is_read) && <span className="notification-count">{notifications.filter((item) => !item.is_read).length}</span>}</button>
             <button type="button" className="btn btn-primary new-task-button" onClick={() => setShowNewTaskModal(true)}><Icon name="plus" size={17} /><span>New task</span></button>
             <button type="button" className="mobile-account-button" aria-label="Open account menu" aria-expanded={userMenuOpen} onClick={() => setUserMenuOpen((open) => !open)}>{currentUser.name?.[0]?.toUpperCase()}</button>
@@ -945,11 +948,27 @@ export default function App() {
             </div>
 
             <div className="task-controls">
-              <div className="segmented-control" role="group" aria-label="Task status view">
+              <div className="segmented-control task-status-controls" role="group" aria-label="Task status view">
                 {[['active', 'Active'], ['finished', 'Finished'], ['cancelled', 'Cancelled']].map(([value, label]) => <button key={value} type="button" aria-pressed={taskPage === value} className={taskPage === value ? 'selected' : ''} onClick={() => { setTaskPage(value); setTaskSummaryFilter(null); setSelectedRowId(null) }}>{label}</button>)}
               </div>
               <div className="segmented-control quick-filters" role="group" aria-label="Quick filters">
                 {[['all', 'All'], ['today', 'Today'], ['unassigned', 'Unassigned'], ['urgent', 'Urgent']].map(([value, label]) => <button key={value} type="button" aria-pressed={taskQuickFilter === value} className={taskQuickFilter === value ? 'selected' : ''} onClick={() => { setTaskQuickFilter(value); setTaskSummaryFilter(null) }}>{label}</button>)}
+              </div>
+              <div className="mobile-task-chips" role="group" aria-label="Task filters">
+                {[['active', 'Active'], ['finished', 'Finished'], ['cancelled', 'Cancelled'], ['all', 'All'], ['today', 'Today'], ['unassigned', 'Unassigned'], ['urgent', 'Urgent']].map(([value, label]) => {
+                  const selected = ['active', 'finished', 'cancelled'].includes(value) ? taskPage === value : value === 'all' ? taskQuickFilter === 'all' : taskQuickFilter === value
+                  const onClick = () => {
+                    if (['active', 'finished', 'cancelled'].includes(value)) {
+                      setTaskPage(value)
+                      setTaskSummaryFilter(null)
+                      setSelectedRowId(null)
+                    } else {
+                      setTaskQuickFilter(value)
+                      setTaskSummaryFilter(null)
+                    }
+                  }
+                  return <button key={value} type="button" aria-pressed={selected} className={selected ? 'selected' : ''} onClick={onClick}>{label}</button>
+                })}
               </div>
             </div>
 
@@ -1021,8 +1040,15 @@ export default function App() {
                   {taskActionError && <p className="task-action-error" role="alert">{taskActionError}</p>}
                   {['admin', 'superuser'].includes(currentUser.role) && selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <form className="assign-form" onSubmit={async (event) => { event.preventDefault(); if (!assignmentValue) return; if (await updateTaskFields(selectedRow.id, { assigned_to: Number(assignmentValue) })) setSelectedRowId(selectedRow.id) }}><label htmlFor="assign-technician">Assign technician</label><select id="assign-technician" value={assignmentValue} onChange={(event) => setAssignmentValue(event.target.value)}><option value="">Choose a technician</option>{users.filter((user) => user.role === 'worker' && user.active).map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select><button type="submit" className="btn btn-primary">Assign technician</button></form>}
                   <div className="detail-action-row">
+                    {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && (
+                      <button
+                        type="button"
+                        className="detail-primary-action"
+                        onClick={() => updateTaskFields(selectedRow.id, { status: selectedRow.status === 'In Action' ? 'Finished' : 'In Action' })}
+                      >{selectedRow.status === 'In Action' ? 'Complete task' : 'Start task'}</button>
+                    )}
                     {(() => { const customer = customers.find((item) => item.id === selectedRow.customer_id || item.name === selectedRow.customer); return customer?.phone ? <a className="btn" href={`tel:${customer.phone}`}><Icon name="phone" size={16} />Call</a> : <button type="button" className="btn" disabled title="No phone number is on file"><Icon name="phone" size={16} />Call</button> })()}
-                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer"><Icon name="location" size={16} />Directions</a>
+                    <a className="btn" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(selectedRow.location || '')}`} target="_blank" rel="noreferrer><Icon name="location" size={16} />Directions</a>
                     {selectedRow.status !== 'Finished' && selectedRow.status !== 'Cancelled' && <button type="button" className="btn btn-danger" onClick={() => updateTaskFields(selectedRow.id, { status: 'Cancelled' })}>Cancel task</button>}
                   </div>
                   <button type="button" className="full-work-order-link" onClick={() => { setSelectedRowId(null); openTaskDetail(selectedRow.id) }}>Open full work order <Icon name="arrow" size={16} /></button>
@@ -1078,121 +1104,25 @@ export default function App() {
       </main>
 
       <nav className="mobile-navigation" aria-label="Mobile navigation">
-        {navigation.map((item) => <button key={item.id} type="button" className={activeTab === item.id ? 'active' : ''} aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => { setActiveTab(item.id); setSelectedTask(null); setSelectedRowId(null) }}><Icon name={item.icon} size={18} /><span>{item.label}</span></button>)}
-        <button type="button" className={activeTab === 'settings' ? 'active' : ''} aria-current={activeTab === 'settings' ? 'page' : undefined} onClick={() => { setActiveTab('settings'); setSelectedTask(null); setSelectedRowId(null) }}><Icon name="settings" size={18} /><span>Settings</span></button>
+        {navigation.filter((item) => ['dashboard', 'tasks', 'inventory', 'team'].includes(item.id)).map((item) => <button key={item.id} type="button" className={activeTab === item.id ? 'active' : ''} aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => { setActiveTab(item.id); setSelectedTask(null); setSelectedRowId(null); setMobileMoreOpen(false) }}><Icon name={item.icon} size={18} /><span>{item.label}</span></button>)}
+        <button type="button" className={mobileMoreOpen ? 'active' : ''} aria-expanded={mobileMoreOpen} aria-haspopup="dialog" onClick={() => setMobileMoreOpen((open) => !open)}><Icon name="settings" size={18} /><span>More</span></button>
       </nav>
 
-      {/* Global Search Modal (Ctrl/Cmd+K) */}
-      {searchOpen && (
-        <div className="modal-overlay" onClick={() => setSearchOpen(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <input
-              autoFocus
-              type="text"
-              placeholder="Search tasks, clients, addresses, workers..."
-              value={searchQuery}
-              onChange={(e) => {
-                const query = e.target.value
-                setSearchQuery(query)
-                if (!query.trim()) setSearchResults({ tasks: [], customers: [], users: [] })
-              }}
-              style={{ width: '100%', padding: 12, background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: 6, fontSize: '1.1rem', color: '#000' }}
-            />
-            <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {searchResults.tasks.length > 0 && (
-                <div>
-                  <h4 style={{ color: 'var(--text-muted)' }}>Tasks</h4>
-                  {searchResults.tasks.map((t) => (
-                    <div key={t.id} style={{ padding: 8, cursor: 'pointer', borderBottom: '1px solid var(--border-color)' }} onClick={() => { setSearchOpen(false); openTaskDetail(t.id) }}>
-                      <strong>#{t.id} {t.customer}</strong> - {t.location} ({t.status})
-                    </div>
-                  ))}
-                </div>
-              )}
-              {searchResults.customers.length > 0 && (
-                <div>
-                  <h4 style={{ color: 'var(--text-muted)' }}>Customers</h4>
-                  {searchResults.customers.map((c) => (
-                    <div key={c.id} style={{ padding: 8, borderBottom: '1px solid var(--border-color)' }}>
-                      <strong>{c.name}</strong> - {c.email || c.phone || 'No direct contact'}
-                    </div>
-                  ))}
-                </div>
-              )}
-              {searchResults.users.length > 0 && (
-                <div>
-                  <h4 style={{ color: 'var(--text-muted)' }}>Team Members</h4>
-                  {searchResults.users.map((u) => (
-                    <div key={u.id} style={{ padding: 8, borderBottom: '1px solid var(--border-color)' }}>
-                      <strong>{u.name}</strong> ({u.role}) - {u.email}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* New Task Modal */}
-      {showNewTaskModal && (
-        <NewTaskModal
-          users={users}
-          customers={customers}
-          onClose={() => setShowNewTaskModal(false)}
-          onCreated={() => { setShowNewTaskModal(false); refreshData() }}
-        />
-      )}
-
-      {/* New Customer Modal */}
-      {showNewCustomerModal && (
-        <NewCustomerModal
-          onClose={() => setShowNewCustomerModal(false)}
-          onCreated={() => { setShowNewCustomerModal(false); refreshData() }}
-        />
-      )}
-
-      {/* New Inventory Modal */}
-      {showNewInventoryModal && (
-        <NewInventoryModal
-          onClose={() => setShowNewInventoryModal(false)}
-          onCreated={() => { setShowNewInventoryModal(false); refreshData() }}
-        />
-      )}
-
-      {/* New Quote Modal */}
-      {showNewQuoteModal && (
-        <NewQuoteModal
-          customers={customers}
-          onClose={() => setShowNewQuoteModal(false)}
-          onCreated={() => { setShowNewQuoteModal(false); refreshData() }}
-        />
-      )}
-
-      {/* New User Modal */}
-      {showNewUserModal && (
-        <NewUserModal
-          currentUser={currentUser}
-          onClose={() => setShowNewUserModal(false)}
-          onCreated={() => { setShowNewUserModal(false); refreshData() }}
-        />
-      )}
-
-      {currentUser.role === 'superuser' && !superuserVerified && (
-        <div className="modal-overlay sudo-overlay">
-          <form className="modal-box sudo-modal" role="dialog" aria-modal="true" aria-labelledby="sudo-title" onSubmit={handleSuperuserReauth}>
-            <p className="dashboard-eyebrow">PROTECTED CONTROLS</p>
-            <h2 id="sudo-title">Confirm superuser access</h2>
-            <p>Confirm your password to open this workspace. The server keeps this confirmation in your session.</p>
-            {authError && <div className="alert alert-error" role="alert">{authError}</div>}
-            <label htmlFor="sudo-password">Password</label>
-            <input id="sudo-password" type="password" autoComplete="current-password" required value={reauthPassword} onChange={(event) => setReauthPassword(event.target.value)} />
-            <div className="sudo-actions">
-              <button type="button" className="btn" onClick={handleLogout}>Sign out</button>
-              <button type="submit" disabled={authBusy} className="btn btn-primary">{authBusy ? 'Confirming…' : 'Confirm and continue'}</button>
-            </div>
-          </form>
-        </div>
+      {mobileMoreOpen && (
+        <>
+          <button type="button" className="mobile-more-backdrop" aria-label="Close More menu" onClick={() => setMobileMoreOpen(false)} />
+          <aside className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="More options">
+            <header><strong>More</strong><button type="button" className="icon-button" aria-label="Close More menu" onClick={() => setMobileMoreOpen(false)}><Icon name="close" /></button></header>
+            <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('report'); setSelectedTask(null) }}><Icon name="reports" /><span>Reports</span></button>
+            <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('settings'); setSelectedTask(null) }}><Icon name="settings" /><span>Settings</span></button>
+            <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('help'); setSelectedTask(null) }}><Icon name="help" /><span>Help &amp; workflows</span></button>
+            {currentUser.role === 'superuser' && <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('database'); setSelectedTask(null) }}><Icon name="database" /><span>Database</span></button>}
+            <div className="mobile-theme-row"><span>Theme</span><div className="segmented-control compact-theme-control" role="group" aria-label="Theme">
+              {[['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High']].map(([value, label]) => <button key={value} type="button" aria-pressed={theme === value} className={theme === value ? 'selected' : ''} onClick={() => setTheme(value)}>{label}</button>)}
+            </div></div>
+            <button type="button" className="mobile-more-signout" onClick={handleLogout}>Sign out</button>
+          </aside>
+        </>
       )}
       </div>
     </div>
@@ -1281,17 +1211,14 @@ function ReportView({ currentUser }) {
         <h3>{currentUser.role === 'superuser' ? 'Feedback from all companies' : currentUser.role === 'admin' ? 'Company feedback' : 'Your reports'}</h3>
         <div className="table-container" style={{ marginTop: 12 }}>
           <table>
-            <thead><tr><th>Date</th><th>From</th>{currentUser.role === 'superuser' && <th>Company</th>}<th>Type</th><th>Subject</th><th>Details</th><th>Status</th></tr></thead>
+            <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
             <tbody>
               {reports.map((report) => (
                 <tr key={report.id}>
                   <td>{report.created_at}</td>
-                  <td>{report.submitter_name}</td>
-                  {currentUser.role === 'superuser' && <td>{report.company_name}</td>}
-                  <td>{report.type === 'bug' ? 'Bug' : 'Suggestion'}</td>
-                  <td>{report.subject}</td>
-                  <td style={{ whiteSpace: 'pre-wrap' }}>{report.description}</td>
-                  <td>{report.status}</td>
+                  <td>{report.actor_name || 'System'}</td>
+                  <td><code>{report.action}</code></td>
+                  <td>{report.target_type} #{report.target_id || '-'}</td>
                 </tr>
               ))}
               {reports.length === 0 && <tr><td colSpan={currentUser.role === 'superuser' ? 7 : 6}>No reports have been submitted yet.</td></tr>}
@@ -1361,6 +1288,7 @@ function HelpView() {
 }
 
 function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) {
+  const showToast = useToast()
   const [newChecklist, setNewChecklist] = useState('')
   const activeTimer = task.time_logs?.find((log) => !log.ended_at)
   const [signerName, setSignerName] = useState('')
@@ -1374,7 +1302,7 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
       await onRefresh()
       return true
     } catch (error) {
-      alert(error.message)
+      showToast(error.message, 'error')
       return false
     }
   }
@@ -1424,8 +1352,8 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
         })
-        if (saved) alert('GPS Coordinates logged!')
-      }, (error) => alert(error.message))
+        if (saved) showToast('GPS Coordinates logged!', 'success')
+      }, (error) => showToast(error.message, 'error'))
     }
   }
 
@@ -1441,7 +1369,7 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
         body: JSON.stringify({ kind, data_url: reader.result, caption: file.name }),
       })
     }
-    reader.onerror = () => alert('Could not read the selected image.')
+    reader.onerror = () => showToast('Could not read the selected image.', 'error')
     reader.readAsDataURL(file)
   }
 
@@ -1458,7 +1386,7 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
 
   // Digital Signature
   const saveSignature = async () => {
-    if (!signerName) return alert('Please enter customer signer name')
+    if (!signerName) return showToast('Please enter customer signer name', 'error')
     // Generate simple data SVG signature if canvas not present
     const canvas = document.getElementById('sig-canvas')
     const dataUrl = canvas ? canvas.toDataURL() : 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><text y="35" font-family="cursive" font-size="24">' + encodeURIComponent(signerName) + '</text></svg>'
@@ -1467,7 +1395,7 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ signature_data: dataUrl, signed_by: signerName }),
     })
-    if (saved) alert('Signature captured!')
+    if (saved) showToast('Signature captured!', 'success')
   }
 
   return (
@@ -1549,7 +1477,8 @@ function TaskDetailView({ task, currentUser: _currentUser, onBack, onRefresh }) 
               <button className="btn btn-sm btn-primary" onClick={clockIn}>
                 ▶️ Clock In (Start Labor Timer)
               </button>
-            )}
+            )
+            }
           </div>
           <div style={{ maxHeight: 150, overflowY: 'auto' }}>
             {task.time_logs?.map((tl) => (
@@ -1722,6 +1651,7 @@ function CrmView({ customers, onRefresh: _onRefresh, onNewCustomer }) {
                 <td>{c.sites?.length || 0} locations</td>
               </tr>
             ))}
+
           </tbody>
         </table>
       </div>
@@ -1787,6 +1717,7 @@ function InventoryView({ items, onRefresh, onNewItem }) {
                 </td>
               </tr>
             ))}
+
           </tbody>
         </table>
       </div>
@@ -1838,6 +1769,7 @@ export function QuotesView({ quotes, customers: _customers, onRefresh, onNewQuot
                 </td>
               </tr>
             ))}
+
           </tbody>
         </table>
       </div>
@@ -2000,7 +1932,7 @@ function TeamView({ users, currentUser, workerRequests, passwordRequests, onRefr
                     <tr key={request.id}>
                       <td>{request.name}</td><td>{request.email}</td><td>{request.created_at}</td>
                       <td style={{ display: 'flex', gap: 6 }}>
-                        <button className="btn btn-sm btn-primary" onClick={() => reviewWorkerRequest(request.id, 'approve')}>Approve</button>
+                        <button className="btn btn-sm btn-primary" onClick={() => approveRequest(request)}>{busyId === `worker-${request.id}` ? 'Approving…' : 'Approve'}</button>
                         <button className="btn btn-sm" onClick={() => reviewWorkerRequest(request.id, 'reject')}>Reject</button>
                       </td>
                     </tr>
@@ -2059,6 +1991,7 @@ function TeamView({ users, currentUser, workerRequests, passwordRequests, onRefr
                 </td>
               </tr>
             ))}
+
           </tbody>
         </table>
       </div>
@@ -2542,11 +2475,10 @@ function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }
     && !String(column.type || '').toUpperCase().includes('BLOB')
   ))
   const [values, setValues] = useState(() => Object.fromEntries(
-    editableColumns.map((column) => [column.name, row[column.name] == null ? '' : String(row[column.name])]),
-  ))
 
   const submit = (event) => {
     event.preventDefault()
+   
     const result = {}
     for (const column of editableColumns) {
       const value = values[column.name] ?? ''
@@ -2561,6 +2493,7 @@ function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }
         }
         result[column.name] = numeric
       } else {
+
         result[column.name] = value
       }
     }
@@ -2569,8 +2502,8 @@ function DatabaseRowModal({ mode, row, columns, error, onClose, onSave, saving }
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="db-row-title" onClick={(event) => event.stopPropagation()}>
-        <h3 id="db-row-title">{mode === 'add' ? 'Add database row' : 'Edit database row'}</h3>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+        <h3>{mode === 'add' ? 'Add database row' : 'Edit database row'}</h3>
         {error && <p role="alert" style={{ color: '#ef4444' }}>{error}</p>}
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16 }}>
           {editableColumns.map((column) => (
@@ -2894,7 +2827,7 @@ function SettingsView({ currentUser, settings, auditLogs, onRefresh, companySeri
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <h3>Worker registration serial</h3>
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>Share this serial privately with workers. A company admin still has to approve each registration. Rotating it invalidates the previous serial.</p>
-          {serialError && <p role="alert" style={{ color: '#ef4444' }}>{serialError}</p>}
+          {serialError && <p role="alert" style={{ color: '#ef4444', margin: 0 }}>{serialError}</p>}
           {copyNotice && <p className="copy-toast" role="status">{copyNotice}</p>}
           {companySerial && <code style={{ overflowWrap: 'anywhere', padding: 10, background: 'var(--bg-elevated)' }}>{companySerial}</code>}
           <div className="invite-actions">
