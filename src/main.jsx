@@ -10,6 +10,7 @@ const publicPages = {
   '/': 'home',
   '/pricing': 'pricing',
   '/register': 'register',
+  '/verify-email': 'verify-email',
   '/terms': 'terms',
   '/privacy': 'privacy',
   '/contact': 'contact',

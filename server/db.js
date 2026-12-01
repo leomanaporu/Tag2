@@ -50,7 +50,9 @@ const addColumnIfMissing = (table, column, definition) => {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)
   if (!cols.includes(column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+    return true
   }
+  return false
 }
 
 const migrateCompanyPlanModel = () => {
@@ -152,6 +154,7 @@ export const initDb = () => {
       reset_token_expires INTEGER,
       approval_status TEXT NOT NULL DEFAULT 'approved',
       must_change_password INTEGER NOT NULL DEFAULT 0,
+      email_verified_at TEXT DEFAULT (datetime('now')),
       created_by INTEGER REFERENCES users(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -239,6 +242,18 @@ export const initDb = () => {
 
     CREATE UNIQUE INDEX IF NOT EXISTS one_pending_password_reset_per_user
       ON password_reset_requests(user_id) WHERE status = 'pending';
+
+    CREATE TABLE IF NOT EXISTS email_verification_tokens (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      revoked_at INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_user
+      ON email_verification_tokens(user_id, expires_at);
 
     CREATE TABLE IF NOT EXISTS customers (
       id INTEGER PRIMARY KEY,
@@ -475,6 +490,7 @@ export const initDb = () => {
   addColumnIfMissing('users', 'reset_token_expires', 'INTEGER')
   addColumnIfMissing('users', 'approval_status', "TEXT NOT NULL DEFAULT 'approved'")
   addColumnIfMissing('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('users', 'email_verified_at', "TEXT DEFAULT '1970-01-01T00:00:00.000Z'")
   addColumnIfMissing('users', 'username', 'TEXT')
   addColumnIfMissing('users', 'company_serial_verified', 'INTEGER NOT NULL DEFAULT 1')
   addColumnIfMissing('users', 'google_subject', 'TEXT')

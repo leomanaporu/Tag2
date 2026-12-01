@@ -229,7 +229,39 @@ function PricingPage() {
 }
 
 function RegisterPage() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const formData = new FormData(form)
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch('/api/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          companyName: formData.get('companyName'),
+          name: formData.get('name'),
+          email: formData.get('email'),
+          password: formData.get('password'),
+          termsAccepted: formData.get('termsAccepted') === 'true',
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || `Registration request failed (${response.status}).`)
+      form.reset()
+      setNotice(data.message || 'Check your email for a verification link.')
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <PageFrame>
       <section className="public-form-layout public-container">
@@ -239,10 +271,7 @@ function RegisterPage() {
           <p>Your 3-day trial starts after you verify your email. No payment details are needed to register.</p>
           <p className="public-existing-note">Already have an account? <a href="/login">Sign in instead.</a></p>
         </div>
-        <form className="public-register-form" onSubmit={(event) => {
-          event.preventDefault()
-          setNotice('Online registration is being set up. Please check back shortly.')
-        }}>
+        <form className="public-register-form" onSubmit={handleSubmit}>
           <label htmlFor="register-company">Company name</label>
           <input id="register-company" name="companyName" autoComplete="organization" required maxLength={100} />
           <label htmlFor="register-name">Your name</label>
@@ -253,12 +282,57 @@ function RegisterPage() {
           <input id="register-password" name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} required />
           <small>Use at least 12 characters.</small>
           <label className="public-consent">
-            <input type="checkbox" required />
+            <input type="checkbox" name="termsAccepted" value="true" required />
             <span>I agree to the <a href="/terms">Terms</a> and acknowledge the <a href="/privacy">Privacy Policy</a>.</span>
           </label>
-          <button className="public-button public-button-primary" type="submit">Start 3-day free trial</button>
+          <button className="public-button public-button-primary" type="submit" disabled={busy}>
+            {busy ? 'Sending verification email…' : 'Start 3-day free trial'}
+          </button>
+          {error && <p className="public-form-notice" role="alert">{error}</p>}
           {notice && <p className="public-form-notice" role="status">{notice}</p>}
         </form>
+      </section>
+    </PageFrame>
+  )
+}
+
+function VerifyEmailPage() {
+  const token = new URLSearchParams(window.location.search).get('token')
+  const [status, setStatus] = useState(token ? 'loading' : 'error')
+  const [message, setMessage] = useState(token ? 'Verifying your email address…' : 'This verification link is invalid or expired.')
+
+  useEffect(() => {
+    if (!token) return undefined
+    const controller = new AbortController()
+    fetch('/api/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.error || 'Email verification failed.')
+        setStatus('success')
+        setMessage(data.message || 'Your email is verified and your trial has started.')
+      })
+      .catch((verificationError) => {
+        if (verificationError.name !== 'AbortError') {
+          setStatus('error')
+          setMessage(verificationError.message)
+        }
+      })
+    return () => controller.abort()
+  }, [token])
+
+  return (
+    <PageFrame>
+      <section className="public-verify-card public-container">
+        <p className="public-eyebrow">EMAIL VERIFICATION</p>
+        <h1>{status === 'success' ? 'You’re all set.' : status === 'error' ? 'We couldn’t verify that link.' : 'Verify your email address.'}</h1>
+        <p className="public-verify-message" role={status === 'error' ? 'alert' : 'status'}>{message}</p>
+        {status === 'success' && <a className="public-button public-button-primary" href="/login">Go to sign in</a>}
+        {status === 'error' && <a className="public-button public-button-secondary" href="/register">Return to registration</a>}
       </section>
     </PageFrame>
   )
@@ -334,6 +408,7 @@ export default function PublicSite({ page }) {
       terms: 'Terms | TaskIT',
       privacy: 'Privacy | TaskIT',
       contact: 'Contact | TaskIT',
+      'verify-email': 'Verify your email | TaskIT',
     }[page] || 'TaskIT'
     document.title = pageTitle
   }, [page])
@@ -343,5 +418,6 @@ export default function PublicSite({ page }) {
   if (page === 'register') return <RegisterPage />
   if (page === 'terms' || page === 'privacy') return <LegalPage page={page} />
   if (page === 'contact') return <ContactPage />
+  if (page === 'verify-email') return <VerifyEmailPage />
   return <NotFoundPage />
 }

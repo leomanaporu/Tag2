@@ -27,6 +27,7 @@ try {
     'tests/entitlements-api.test.js',
     'tests/pricing.test.js',
     'tests/plan-migration.test.js',
+    'tests/public-registration.test.js',
     'tests/auth-workflows.test.js',
   ], {
     cwd: projectRoot,
