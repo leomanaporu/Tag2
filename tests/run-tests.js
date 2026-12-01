@@ -23,6 +23,8 @@ try {
     '--test',
     'tests/system.test.js',
     'tests/security.test.js',
+    'tests/entitlements.test.js',
+    'tests/entitlements-api.test.js',
     'tests/plan-migration.test.js',
     'tests/auth-workflows.test.js',
   ], {

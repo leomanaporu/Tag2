@@ -7,6 +7,14 @@ import express from 'express'
 import helmet from 'helmet'
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
 import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databasePath } from './db.js'
+import {
+  enforceWorkspacePlan,
+  expireWorkspaceIfNeeded,
+  getCompany,
+  getEntitlements,
+  isLimitReached,
+  requireLimit,
+} from './entitlements.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
@@ -192,7 +200,7 @@ const requireAuth = (request, response, next) => {
   request.user = sanitizeUser(row)
   request.sessionHash = tokenHash
   request.superuserVerified = Boolean(row.superuser_verified_at)
-  next()
+  return enforceWorkspacePlan(request, response, next)
 }
 
 const requireRole = (...roles) => (request, response, next) => {
@@ -200,6 +208,16 @@ const requireRole = (...roles) => (request, response, next) => {
     return response.status(403).json({ error: 'Insufficient permissions.' })
   }
   next()
+}
+
+const workerAccountLimit = requireLimit('maxWorkers', (request) => db.prepare(
+  "SELECT COUNT(*) AS count FROM users WHERE company_id = ? AND role = 'worker'",
+).get(request.user.company_id).count)
+const requireWorkerCapacity = (request, response, next) => {
+  if (request.user.role === 'superuser' || ['admin', 'superuser'].includes(request.body?.role)) {
+    return next()
+  }
+  return workerAccountLimit(request, response, next)
 }
 
 const tenantRecordExists = (table, id, companyId) => {
@@ -499,6 +517,27 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
     })
   if (!company) return res.status(400).json({ error: 'Company serial is not valid.' })
 
+  const workspace = expireWorkspaceIfNeeded(getCompany(company.id))
+  const entitlements = getEntitlements(workspace)
+  if (!entitlements.writable) {
+    return res.status(402).json({
+      error: 'Your workspace plan has expired. Upgrade to restore write access.',
+      code: 'WORKSPACE_EXPIRED',
+    })
+  }
+  if (entitlements.limits.maxWorkers !== null && entitlements.limits.maxWorkers !== undefined) {
+    const workerCount = db.prepare(
+      "SELECT COUNT(*) AS count FROM users WHERE company_id = ? AND role = 'worker'",
+    ).get(company.id).count
+    if (isLimitReached(entitlements, 'maxWorkers', workerCount)) {
+      return res.status(402).json({
+        error: 'Your workspace has reached the limit for this plan.',
+        code: 'PLAN_LIMIT_REACHED',
+        limit: 'maxWorkers',
+      })
+    }
+  }
+
   let uniqueUsername = username
   if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(uniqueUsername)) {
     let suffix = 2
@@ -653,6 +692,32 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
   })
 })
 
+app.get('/api/workspace/entitlements', requireAuth, (req, res) => {
+  const {
+    id,
+    name,
+    plan,
+    source,
+    trial_ends_at: trialEndsAt,
+    subscription_period: subscriptionPeriod,
+    current_period_ends_at: currentPeriodEndsAt,
+    subscription_status: subscriptionStatus,
+  } = req.workspace
+  res.json({
+    workspace: {
+      id,
+      name,
+      plan,
+      source,
+      trialEndsAt,
+      subscriptionPeriod,
+      currentPeriodEndsAt,
+      subscriptionStatus,
+    },
+    entitlements: req.entitlements,
+  })
+})
+
 app.post('/api/auth/reset-password', loginLimiter, async (req, res) => {
   const email = sanitizeEmail(req.body?.email)
   const token = sanitizeString(req.body?.token, 64)
@@ -737,7 +802,7 @@ app.get('/api/users', requireAuth, (req, res) => {
   res.json({ users: rows.map(sanitizeUser) })
 })
 
-app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), async (req, res) => {
+app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), requireWorkerCapacity, async (req, res) => {
   const name = sanitizeString(req.body?.name, 100)
   const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
   const email = sanitizeEmail(req.body?.email)
@@ -1045,7 +1110,9 @@ app.put('/api/users/:id/availability', requireAuth, requireRole('superuser', 'ad
   const { entries = [] } = req.body || {}
   db.prepare('DELETE FROM worker_availability WHERE user_id = ? AND company_id = ?').run(userId, req.user.company_id)
   const insert = db.prepare(
-    'INSERT INTO worker_availability (company_id, user_id, day_of_week, start_time, end_time, is_off
+    `INSERT INTO worker_availability (
+      company_id, user_id, day_of_week, start_time, end_time, is_off, pto_date, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   for (const e of entries) {
     insert.run(
