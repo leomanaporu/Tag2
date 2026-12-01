@@ -104,6 +104,17 @@ export const initDb = () => {
       name TEXT NOT NULL COLLATE NOCASE UNIQUE,
       serial_hash TEXT UNIQUE,
       active INTEGER NOT NULL DEFAULT 1,
+      slug TEXT,
+      plan_source TEXT NOT NULL DEFAULT 'invited' CHECK (plan_source IN ('invited', 'self_serve')),
+      plan TEXT NOT NULL DEFAULT 'partner' CHECK (plan IN ('partner', 'trial', 'starter', 'team', 'business')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('trialing', 'active', 'past_due', 'expired', 'suspended')),
+      trial_ends_at TEXT,
+      seat_limit INTEGER NOT NULL DEFAULT 0,
+      brand_color TEXT NOT NULL DEFAULT '#14151A',
+      logo_data_url TEXT NOT NULL DEFAULT '',
+      support_contact_name TEXT NOT NULL DEFAULT '',
+      support_contact_link TEXT NOT NULL DEFAULT '',
+      status_changed_at TEXT NOT NULL DEFAULT '',
       created_by INTEGER REFERENCES users(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -369,6 +380,26 @@ export const initDb = () => {
       used_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS company_invites (
+      id INTEGER PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      company_name TEXT NOT NULL,
+      created_by INTEGER REFERENCES users(id),
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      revoked_at INTEGER,
+      reissued_from INTEGER,
+      plan_source TEXT NOT NULL DEFAULT 'invited' CHECK (plan_source IN ('invited', 'self_serve')),
+      plan TEXT NOT NULL DEFAULT 'partner' CHECK (plan IN ('partner', 'trial', 'starter', 'team', 'business')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('trialing', 'active', 'past_due', 'expired', 'suspended')),
+      seat_limit INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_company_invites_expires ON company_invites(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_company_invites_created_by ON company_invites(created_by);
   `)
 
   // Safe migrations for existing databases
@@ -543,7 +574,7 @@ export const initDb = () => {
 
     for (const [table, createSql, columns] of [
       ['task_checklists', `CREATE TABLE task_checklists (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, title TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, completed_by INTEGER REFERENCES users(id), completed_at TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0)`, 'id, task_id, title, completed, completed_by, completed_at, sort_order'],
-      ['task_time_logs', `CREATE TABLE task_time_logs (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', duration_seconds INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '')`, 'id, task_id, user_id, started_at, ended_at, duration_seconds, notes'],
+      ['task_time_logs', `CREATE TABLE task_time_logs (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, started_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '', duration_seconds INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NOT DEFAULT '')`, 'id, task_id, user_id, started_at, ended_at, duration_seconds, notes'],
       ['task_photos', `CREATE TABLE task_photos (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL CHECK (kind IN ('before', 'after', 'receipt')), data_url TEXT NOT NULL, caption TEXT NOT NULL DEFAULT '', amount REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))`, 'id, task_id, user_id, kind, data_url, caption, amount, created_at'],
       ['task_parts', `CREATE TABLE task_parts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, inventory_item_id INTEGER REFERENCES inventory_items(id) ON DELETE SET NULL, item_name TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 1, unit_price REAL NOT NULL DEFAULT 0, added_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')))`, 'id, task_id, inventory_item_id, item_name, quantity, unit_price, added_by, created_at'],
       ['quotes', `CREATE TABLE quotes (id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, title TEXT NOT NULL, items TEXT NOT NULL DEFAULT '[]', subtotal REAL NOT NULL DEFAULT 0, tax_rate REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Draft', created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')))`, 'id, task_id, customer_id, title, items, subtotal, tax_rate, total, status, created_by, created_at'],
@@ -735,6 +766,39 @@ export const initDb = () => {
       SELECT RAISE(ABORT, 'The platform superuser workspace cannot be deactivated');
     END;
   `)
+
+  addColumnIfMissing('companies', 'slug', 'TEXT')
+  addColumnIfMissing('companies', 'plan_source', "TEXT NOT NULL DEFAULT 'invited'")
+  addColumnIfMissing('companies', 'plan', "TEXT NOT NULL DEFAULT 'partner'")
+  addColumnIfMissing('companies', 'status', "TEXT NOT NULL DEFAULT 'active'")
+  addColumnIfMissing('companies', 'trial_ends_at', 'TEXT')
+  addColumnIfMissing('companies', 'seat_limit', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('companies', 'brand_color', "TEXT NOT NULL DEFAULT '#14151A'")
+  addColumnIfMissing('companies', 'logo_data_url', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'support_contact_name', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'support_contact_link', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'status_changed_at', "TEXT NOT NULL DEFAULT ''")
+
+  db.exec("UPDATE companies SET plan_source = 'invited' WHERE plan_source IS NULL OR plan_source = ''")
+  db.exec("UPDATE companies SET plan = 'partner' WHERE plan IS NULL OR plan = ''")
+  db.exec("UPDATE companies SET status = 'active' WHERE status IS NULL OR status = ''")
+  db.exec("UPDATE companies SET status_changed_at = datetime('now') WHERE status_changed_at IS NULL OR status_changed_at = ''")
+
+  const slugBase = (name) => String(name || 'company').trim().toLowerCase()
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'company'
+  const used = new Set()
+  for (const company of db.prepare('SELECT id, name, slug FROM companies').all()) {
+    let slug = company.slug || slugBase(company.name)
+    if (used.has(slug)) {
+      let suffix = 2
+      while (used.has(`${slugBase(company.name)}-${suffix}`)) suffix += 1
+      slug = `${slugBase(company.name)}-${suffix}`
+    }
+    used.add(slug)
+    db.prepare('UPDATE companies SET slug = ? WHERE id = ?').run(slug, company.id)
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS companies_slug_unique ON companies(slug)')
 }
 
 export const getDefaultCompanyId = () => db.prepare('SELECT id FROM companies ORDER BY id LIMIT 1').get()?.id || null

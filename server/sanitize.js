@@ -36,3 +36,15 @@ export const sanitizeDataUrl = (val) => {
   }
   return ''
 }
+
+export const sanitizeHttpLink = (value, maxLen = 500) => {
+  const link = sanitizeString(value, maxLen)
+  if (!link) return ''
+  try {
+    const url = new URL(link)
+    if (!['http:', 'https:'].includes(url.protocol)) return ''
+    return url.toString()
+  } catch {
+    return ''
+  }
+}

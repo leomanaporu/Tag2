@@ -98,6 +98,7 @@ export default function App() {
   const [needsCompanySerial, setNeedsCompanySerial] = useState(false)
   const [superuserVerified, setSuperuserVerified] = useState(false)
   const [superuserConfirmedAt, setSuperuserConfirmedAt] = useState(0)
+  const [reauthPassword, setReauthPassword] = useState('')
   const [passwordChangeForm, setPasswordChangeForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [passwordChangeError, setPasswordChangeError] = useState('')
   const [generatedCompanySerial, setGeneratedCompanySerial] = useState('')
@@ -415,6 +416,7 @@ export default function App() {
       const confirmedAt = Date.now()
       setSuperuserConfirmedAt(confirmedAt)
       setConfirmationClock(confirmedAt)
+      setReauthPassword('')
     } catch (error) {
       setAuthError(error.message)
     } finally {
@@ -458,6 +460,7 @@ export default function App() {
       setWorkerRequests([])
       setPasswordRequests([])
       setGeneratedCompanySerial('')
+      setReauthPassword('')
     }
   }
 
@@ -1092,9 +1095,6 @@ export default function App() {
 
               <button type="button" onClick={() => { setMobileMoreOpen(false); setActiveTab('database'); setSelectedTask(null) }}>
                 <Icon name="database" /><span>Database</span>
-              </button>
-            )}
-           
               </button>
             )}
            

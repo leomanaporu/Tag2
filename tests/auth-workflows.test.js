@@ -206,7 +206,31 @@ test('company registration, admin approval, recovery, and superuser reauthentica
   assert.equal((await lockedDatabase.json()).code, 'SUPERUSER_REAUTH_REQUIRED')
 
   const ownerReauth = await post('/api/auth/reauth', { password: ownerPassword }, ownerSession)
-  assert.equal(ownerReauth.status, 200, await ownerReauth.clone().text())
+  assert.equal(ownerReauth.status, 200)
+
+  const inviteCreate = await post('/api/admin/company-invites', { companyName: 'Invited Partner One', expiryDays: 7, note: 'Personal client invite' }, ownerSession)
+  assert.equal(inviteCreate.status, 201, await inviteCreate.clone().text())
+  const inviteCreated = await inviteCreate.json()
+  const inviteToken = new URL(inviteCreated.link).pathname.split('/').pop()
+  const inviteValidation = await fetch(`${baseUrl}/api/public/invite/${encodeURIComponent(inviteToken)}`)
+  assert.equal(inviteValidation.status, 200)
+  assert.deepEqual(await inviteValidation.json(), { valid: true, companyName: 'Invited Partner One' })
+
+  const weakInviteAccept = await post(`/api/public/invite/${encodeURIComponent(inviteToken)}/accept`, { name: 'Partner Admin', email: 'partner-admin@invite.test', password: 'short' })
+  assert.equal(weakInviteAccept.status, 400)
+  const inviteAccept = await post(`/api/public/invite/${encodeURIComponent(inviteToken)}/accept`, { name: 'Partner Admin', email: 'partner-admin@invite.test', password: 'Partner-admin-password-123!' })
+  assert.equal(inviteAccept.status, 201, await inviteAccept.clone().text())
+  const reusedInvite = await post(`/api/public/invite/${encodeURIComponent(inviteToken)}/accept`, { name: 'Reuse Attempt', email: 'reuse@invite.test', password: 'Reuse-password-123!' })
+  assert.equal(reusedInvite.status, 404)
+
+  const revokedCreate = await post('/api/admin/company-invites', { companyName: 'Revoked Partner', expiryDays: 7 }, ownerSession)
+  assert.equal(revokedCreate.status, 201)
+  const revokedCreated = await revokedCreate.json()
+  const revokedToken = new URL(revokedCreated.link).pathname.split('/').pop()
+  const revokeResponse = await post(`/api/admin/company-invites/${revokedCreated.invite.id}/revoke`, {}, ownerSession)
+  assert.equal(revokeResponse.status, 200)
+  assert.equal((await fetch(`${baseUrl}/api/public/invite/${encodeURIComponent(revokedToken)}`)).status, 404)
+
   const migratedSettings = await fetch(`${baseUrl}/api/settings`, { headers: { cookie: ownerSession } }).then((response) => response.json())
   assert.equal(migratedSettings.settings.company_name, 'Legacy First Workspace')
   const legacySerialRegistration = await post('/api/auth/register', {
@@ -685,4 +709,27 @@ test('company registration, admin approval, recovery, and superuser reauthentica
   assert.equal((await staleConfirmation.json()).code, 'SUPERUSER_REAUTH_REQUIRED')
   const refreshedConfirmation = await post('/api/auth/reauth', { password: ownerPassword }, ownerSession)
   assert.equal(refreshedConfirmation.status, 200)
+
+  const secondBrandUpdate = await apiRequest('PUT', '/api/settings', {
+    brand_color: '#123abc', logo_data_url: 'data:image/png;base64,aGVsbG8=',
+    support_contact_name: 'Partner Support', support_contact_link: 'https://example.com/support',
+  }, secondAdminSession)
+  assert.equal(secondBrandUpdate.status, 200, await secondBrandUpdate.clone().text())
+  const secondSlug = (await fetch(`${baseUrl}/api/admin/companies`, { headers: { cookie: ownerSession } }).then((response) => response.json())).companies
+    .find((company) => company.id === secondCompany.company.id)?.slug
+  assert.ok(secondSlug)
+  const publicBrand = await fetch(`${baseUrl}/api/public/company/${encodeURIComponent(secondSlug)}`)
+  assert.equal(publicBrand.status, 200)
+  const publicBrandJson = await publicBrand.json()
+  assert.deepEqual(Object.keys(publicBrandJson).sort(), ['brand_color', 'logo_data_url', 'name', 'slug', 'support_contact_link', 'support_contact_name'].sort())
+  assert.equal(publicBrandJson.brand_color, '#123abc')
+  assert.equal(publicBrandJson.support_contact_name, 'Partner Support')
+
+  const invalidBrand = await apiRequest('PUT', '/api/settings', { brand_color: 'red' }, secondAdminSession)
+  assert.equal(invalidBrand.status, 400)
+  const invalidLogo = await apiRequest('PUT', '/api/settings', { logo_data_url: 'javascript:alert(1)' }, secondAdminSession)
+  assert.equal(invalidLogo.status, 400)
+  const invalidSupportLink = await apiRequest('PUT', '/api/settings', { support_contact_link: 'javascript:alert(1)' }, secondAdminSession)
+  assert.equal(invalidSupportLink.status, 400)
+  assert.equal((await fetch(`${baseUrl}/api/public/company/does-not-exist`)).status, 404)
 })
