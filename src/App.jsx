@@ -156,6 +156,7 @@ export default function App() {
       })
       .then((data) => {
         if (data?.user) {
+          if (window.location.pathname === '/login') window.history.replaceState(null, '', '/app')
           setCurrentUser(data.user)
           setSettings(data.settings || {})
           setSuperuserVerified(data.user.role !== 'superuser' || !data.superuserReauthRequired)
@@ -342,6 +343,7 @@ export default function App() {
         return
       }
       setCurrentUser(data.user)
+      if (window.location.pathname === '/login') window.history.replaceState(null, '', '/app')
       setSettings(data.settings || {})
       setSuperuserVerified(data.user.role !== 'superuser')
       setNeedsTotp(false)
@@ -456,6 +458,9 @@ export default function App() {
     } catch (error) {
       showToast(error.message, 'error')
     } finally {
+      if (window.location.pathname === '/app' || window.location.pathname.startsWith('/app/')) {
+        window.history.replaceState(null, '', '/login')
+      }
       setCurrentUser(null)
       setSelectedTask(null)
       setSuperuserVerified(false)

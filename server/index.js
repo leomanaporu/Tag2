@@ -7,6 +7,17 @@ import express from 'express'
 import helmet from 'helmet'
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
 import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databasePath } from './db.js'
+import {
+  enforceWorkspacePlan,
+  expireWorkspaceIfNeeded,
+  getCompany,
+  getEntitlements,
+  isLimitReached,
+  requireLimit,
+} from './entitlements.js'
+import { verifyCaptcha } from './captcha.js'
+import { sendVerificationEmail } from './email.js'
+import { BILLING_CURRENCY, calculatePrice, PRICE_OPTIONS } from './pricing.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
@@ -37,6 +48,34 @@ const sanitizeUsername = (value) => {
   return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(username) ? username : ''
 }
 const usernameFromEmail = (email) => sanitizeUsername(String(email || '').split('@')[0])
+const createSelfSignupUsername = (email) => {
+  const base = usernameFromEmail(email) || 'admin'
+  let username
+  do {
+    username = `${base.slice(0, 24)}-${crypto.randomBytes(3).toString('hex')}`
+  } while (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username))
+  return username
+}
+const SELF_SERVE_TRIAL_MS = 3 * 24 * 60 * 60 * 1000
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000
+const personalEmailDomains = new Set([
+  'aol.com', 'fastmail.com', 'fastmail.fm', 'gmail.com', 'gmx.com', 'gmx.net',
+  'googlemail.com', 'hotmail.com', 'hotmail.co.uk', 'icloud.com', 'live.com',
+  'live.co.uk', 'mac.com', 'mail.com', 'me.com', 'msn.com', 'outlook.com',
+  'outlook.co.uk', 'pm.me', 'proton.me', 'protonmail.com', 'tutanota.com',
+  'yahoo.com', 'yahoo.co.uk', 'yahoo.ca', 'yahoo.com.au', 'yahoo.de', 'yahoo.fr',
+  'yahoo.co.jp', 'yandex.com', 'yandex.ru',
+])
+const isPersonalEmailDomain = (domain) => personalEmailDomains.has(domain.toLowerCase())
+const hasVerifiedSelfSignupDomain = (domain, exceptUserId = null) => Boolean(db.prepare(
+  `SELECT 1 FROM companies c
+   JOIN users u ON u.company_id = c.id AND u.role = 'admin'
+   WHERE c.source = 'self_signup'
+     AND u.email_verified_at IS NOT NULL
+     AND lower(substr(u.email, instr(u.email, '@') + 1)) = ?
+     AND (? IS NULL OR u.id != ?)
+   LIMIT 1`,
+).get(domain.toLowerCase(), exceptUserId, exceptUserId))
 
 const hashPassword = async (password) => {
   const salt = crypto.randomBytes(16).toString('hex')
@@ -62,12 +101,26 @@ const createUser = async ({
   companyId = getDefaultCompanyId(),
   mustChangePassword = false,
   companySerialVerified = true,
+  emailVerifiedAt = new Date().toISOString(),
 }) => {
   const passwordHash = await hashPassword(password)
   return db.prepare(
-     `INSERT INTO users (company_id, name, email, username, password_hash, role, created_by, must_change_password, company_serial_verified)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(companyId, name.trim(), email.trim().toLowerCase(), username, passwordHash, role, createdBy, mustChangePassword ? 1 : 0, companySerialVerified ? 1 : 0)
+     `INSERT INTO users (
+       company_id, name, email, username, password_hash, role, created_by,
+       must_change_password, company_serial_verified, email_verified_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      companyId,
+      name.trim(),
+      email.trim().toLowerCase(),
+      username,
+      passwordHash,
+      role,
+      createdBy,
+      mustChangePassword ? 1 : 0,
+      companySerialVerified ? 1 : 0,
+      emailVerifiedAt,
+    )
 }
 
 const createTemporaryPassword = async (userId) => {
@@ -192,7 +245,7 @@ const requireAuth = (request, response, next) => {
   request.user = sanitizeUser(row)
   request.sessionHash = tokenHash
   request.superuserVerified = Boolean(row.superuser_verified_at)
-  next()
+  return enforceWorkspacePlan(request, response, next)
 }
 
 const requireRole = (...roles) => (request, response, next) => {
@@ -200,6 +253,16 @@ const requireRole = (...roles) => (request, response, next) => {
     return response.status(403).json({ error: 'Insufficient permissions.' })
   }
   next()
+}
+
+const workerAccountLimit = requireLimit('maxWorkers', (request) => db.prepare(
+  "SELECT COUNT(*) AS count FROM users WHERE company_id = ? AND role = 'worker'",
+).get(request.user.company_id).count)
+const requireWorkerCapacity = (request, response, next) => {
+  if (request.user.role === 'superuser' || ['admin', 'superuser'].includes(request.body?.role)) {
+    return next()
+  }
+  return workerAccountLimit(request, response, next)
 }
 
 const tenantRecordExists = (table, id, companyId) => {
@@ -408,6 +471,27 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
 })
 
+const publicRegistrationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isProduction ? 10 : 100,
+  keyGenerator: (req) => ipKeyGenerator(req.ip),
+  message: { error: 'Too many registration attempts. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+})
+
+const captchaGuard = (req, res, next) => {
+  verifyCaptcha(String(req.body?.captchaToken || ''), req.ip)
+    .then((verified) => {
+      if (!verified) return res.status(400).json({ error: 'CAPTCHA verification failed.' })
+      return next()
+    })
+    .catch((error) => {
+      console.error('CAPTCHA verification unavailable:', error.message)
+      return res.status(503).json({ error: 'CAPTCHA verification is unavailable.' })
+    })
+}
+
 const generalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 200,
@@ -426,11 +510,186 @@ const publicPortalLimiter = rateLimit({
 
 app.use('/api/', generalApiLimiter)
 
+app.get('/api/pricing', (_req, res) => {
+  res.json({
+    currency: BILLING_CURRENCY,
+    plans: Object.keys(PRICE_OPTIONS).map((period) => calculatePrice(period)),
+  })
+})
+
 // --- AUTH & SECURITY (#31 - #37) ---
 const googleClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim()
 const googleOAuth = googleClientId ? new OAuth2Client(googleClientId) : null
 
-app.post('/api/auth/google', loginLimiter, async (req, res) => {
+const genericRegistrationMessage = 'If registration can be completed, a verification email will be sent. Your 3-day trial starts after you verify your email.'
+
+const issueEmailVerification = async ({ userId, email }) => {
+  const rawToken = crypto.randomBytes(32).toString('base64url')
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex')
+  const now = Date.now()
+  db.transaction(() => {
+    db.prepare(
+      'UPDATE email_verification_tokens SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL',
+    ).run(now, userId)
+    db.prepare('DELETE FROM email_verification_tokens WHERE expires_at < ? OR revoked_at < ?')
+      .run(now, now - EMAIL_VERIFICATION_TTL_MS)
+    db.prepare(
+      'INSERT INTO email_verification_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)',
+    ).run(userId, tokenHash, now + EMAIL_VERIFICATION_TTL_MS)
+  })()
+
+  const configuredOrigin = String(process.env.TASKIT_APP_ORIGIN || '').trim()
+  if (!configuredOrigin && isProduction) {
+    throw new Error('TASKIT_APP_ORIGIN must be configured to send verification emails in production.')
+  }
+  const appUrl = new URL(configuredOrigin || `http://localhost:${port}`)
+  if (appUrl.pathname !== '/' || appUrl.search || appUrl.hash || appUrl.username || appUrl.password) {
+    throw new Error('TASKIT_APP_ORIGIN must contain only the application origin.')
+  }
+  if (isProduction && appUrl.protocol !== 'https:') {
+    throw new Error('TASKIT_APP_ORIGIN must use HTTPS in production.')
+  }
+  const verificationUrl = new URL('/verify-email', appUrl.origin)
+  verificationUrl.searchParams.set('token', rawToken)
+  await sendVerificationEmail({ recipient: email, verificationUrl: verificationUrl.toString() })
+}
+
+app.post('/api/register', publicRegistrationLimiter, loginLimiter, captchaGuard, async (req, res) => {
+  const companyName = sanitizeString(req.body?.companyName, 100)
+  const name = sanitizeString(req.body?.name, 100)
+  const email = sanitizeEmail(req.body?.email)
+  const password = String(req.body?.password || '')
+  const termsAccepted = req.body?.termsAccepted === true || req.body?.termsAccepted === 'true'
+  if (
+    companyName.length < 2
+    || name.length < 2
+    || !email
+    || password.length < 12
+    || password.length > 200
+    || !termsAccepted
+  ) {
+    return res.status(400).json({
+      error: 'Enter a company name, your name, a valid email, a password of at least 12 characters, and accept the Terms.',
+    })
+  }
+
+  const existingUser = db.prepare(
+    `SELECT u.id, u.email_verified_at, c.source
+     FROM users u JOIN companies c ON c.id = u.company_id
+     WHERE u.email = ? COLLATE NOCASE`,
+  ).get(email)
+  if (existingUser) {
+    if (!existingUser.email_verified_at && existingUser.source === 'self_signup') {
+      try {
+        await issueEmailVerification({ userId: existingUser.id, email })
+      } catch (error) {
+        console.error('Could not send TaskIT verification email:', error.message)
+        return res.status(503).json({ error: 'We could not send a verification email right now. Please try again later.' })
+      }
+    }
+    return res.status(202).json({ message: genericRegistrationMessage })
+  }
+
+  const domain = email.slice(email.lastIndexOf('@') + 1)
+  if (!isPersonalEmailDomain(domain) && hasVerifiedSelfSignupDomain(domain)) {
+    return res.status(202).json({ message: genericRegistrationMessage })
+  }
+
+  const passwordHash = await hashPassword(password)
+  let createdUserId
+  try {
+    createdUserId = db.transaction(() => {
+      const companyResult = db.prepare(
+        `INSERT INTO companies (name, plan_source, plan, source, status, trial_ends_at)
+         VALUES (?, 'self_serve', 'trial', 'self_signup', 'trialing', NULL)`,
+      ).run(companyName)
+      const companyId = companyResult.lastInsertRowid
+      const username = createSelfSignupUsername(email)
+      const userResult = db.prepare(
+        `INSERT INTO users (
+          company_id, name, email, username, password_hash, role, active,
+          approval_status, must_change_password, company_serial_verified, email_verified_at
+        ) VALUES (?, ?, ?, ?, ?, 'admin', 1, 'approved', 0, 1, NULL)`,
+      ).run(companyId, name, email, username, passwordHash)
+      db.prepare('INSERT INTO company_settings (company_id, key, value) VALUES (?, ?, ?)')
+        .run(companyId, 'company_name', companyName)
+      return userResult.lastInsertRowid
+    })()
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      const emailNowExists = db.prepare('SELECT 1 FROM users WHERE email = ? COLLATE NOCASE').get(email)
+      if (emailNowExists) return res.status(202).json({ message: genericRegistrationMessage })
+      return res.status(409).json({ error: 'A workspace could not be created with that company name. Try another name.' })
+    }
+    throw error
+  }
+
+  try {
+    await issueEmailVerification({ userId: createdUserId, email })
+  } catch (error) {
+    console.error('Could not send TaskIT verification email:', error.message)
+    return res.status(503).json({ error: 'We could not send a verification email right now. Please try again later.' })
+  }
+  return res.status(202).json({ message: genericRegistrationMessage })
+})
+
+app.post('/api/auth/verify-email', loginLimiter, async (req, res) => {
+  const rawToken = String(req.body?.token || '').trim()
+  if (!rawToken || rawToken.length > 256) {
+    return res.status(400).json({ error: 'This verification link is invalid or expired.' })
+  }
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex')
+  const now = Date.now()
+  const verifiedAt = new Date(now).toISOString()
+  const trialEndsAt = new Date(now + SELF_SERVE_TRIAL_MS).toISOString()
+  const result = db.transaction(() => {
+    const verification = db.prepare(
+      `SELECT t.id, t.user_id, t.expires_at, t.used_at, t.revoked_at,
+        u.company_id, u.email, u.email_verified_at
+       FROM email_verification_tokens t
+       JOIN users u ON u.id = t.user_id
+       WHERE t.token_hash = ?`,
+    ).get(tokenHash)
+    if (!verification) return 'invalid'
+    if (verification.email_verified_at) return 'verified'
+    if (
+      verification.used_at
+      || verification.revoked_at
+      || verification.expires_at <= now
+    ) return 'invalid'
+    const domain = verification.email.slice(verification.email.lastIndexOf('@') + 1)
+    if (!isPersonalEmailDomain(domain) && hasVerifiedSelfSignupDomain(domain, verification.user_id)) {
+      return 'invalid'
+    }
+
+    const workspace = db.prepare(
+      'SELECT id FROM companies WHERE id = ? AND active = 1 AND source = ? AND plan = ? AND trial_ends_at IS NULL',
+    ).get(verification.company_id, 'self_signup', 'trial')
+    if (!workspace) return 'invalid'
+
+    const consumed = db.prepare(
+      'UPDATE email_verification_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL',
+    ).run(now, verification.id)
+    if (!consumed.changes) throw new Error('Email verification token could not be consumed.')
+    const trialStarted = db.prepare(
+      `UPDATE companies
+       SET trial_ends_at = ?
+       WHERE id = ? AND active = 1 AND source = 'self_signup' AND plan = 'trial' AND trial_ends_at IS NULL`,
+    ).run(trialEndsAt, verification.company_id)
+    if (!trialStarted.changes) throw new Error('The trial could not be started for this workspace.')
+    const verifiedUser = db.prepare('UPDATE users SET email_verified_at = ? WHERE id = ? AND email_verified_at IS NULL')
+      .run(verifiedAt, verification.user_id)
+    if (!verifiedUser.changes) throw new Error('The user email could not be verified.')
+    return 'verified'
+  })()
+
+  if (result !== 'verified') {
+    return res.status(400).json({ error: 'This verification link is invalid or expired.' })
+  }
+  res.json({ message: 'Email verified. Your 3-day free trial has started. You can now sign in.' })
+})
+
+app.post('/api/auth/google', loginLimiter, captchaGuard, async (req, res) => {
   if (!googleOAuth) return res.status(503).json({ error: 'Google sign-in is not configured.' })
   const credential = String(req.body?.credential || '')
   if (!credential || credential.length > 8192) return res.status(400).json({ error: 'A valid Google credential is required.' })
@@ -451,6 +710,9 @@ app.post('/api/auth/google', loginLimiter, async (req, res) => {
       db.prepare('UPDATE users SET google_subject = ?, google_email_verified = 1 WHERE id = ?').run(googleSubject, user.id)
     }
 
+    if (!user.email_verified_at) {
+      return res.status(401).json({ error: 'Email verification is required before sign-in.' })
+    }
     if (!user.company_active) return res.status(403).json({ error: 'Your company workspace is unavailable.' })
     if (!user.active) return res.status(403).json({ error: 'Account has been deactivated.' })
     if (user.approval_status !== 'approved') return res.status(403).json({ error: 'Your account is not approved.' })
@@ -477,7 +739,7 @@ app.post('/api/auth/google', loginLimiter, async (req, res) => {
   }
 })
 
-app.post('/api/auth/register', loginLimiter, async (req, res) => {
+app.post('/api/auth/register', loginLimiter, captchaGuard, async (req, res) => {
   const name = sanitizeString(req.body?.name, 100)
   const email = sanitizeEmail(req.body?.email)
   const username = sanitizeUsername(req.body?.username) || usernameFromEmail(email)
@@ -498,6 +760,27 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
       return stored.length === submittedSerialHash.length && crypto.timingSafeEqual(stored, submittedSerialHash)
     })
   if (!company) return res.status(400).json({ error: 'Company serial is not valid.' })
+
+  const workspace = expireWorkspaceIfNeeded(getCompany(company.id))
+  const entitlements = getEntitlements(workspace)
+  if (!entitlements.writable) {
+    return res.status(402).json({
+      error: 'Your workspace plan has expired. Upgrade to restore write access.',
+      code: 'WORKSPACE_EXPIRED',
+    })
+  }
+  if (entitlements.limits.maxWorkers !== null && entitlements.limits.maxWorkers !== undefined) {
+    const workerCount = db.prepare(
+      "SELECT COUNT(*) AS count FROM users WHERE company_id = ? AND role = 'worker'",
+    ).get(company.id).count
+    if (isLimitReached(entitlements, 'maxWorkers', workerCount)) {
+      return res.status(402).json({
+        error: 'Your workspace has reached the limit for this plan.',
+        code: 'PLAN_LIMIT_REACHED',
+        limit: 'maxWorkers',
+      })
+    }
+  }
 
   let uniqueUsername = username
   if (db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(uniqueUsername)) {
@@ -531,18 +814,23 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
   }
 })
 
-app.post('/api/auth/login', loginLimiter, async (req, res) => {
-  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
+app.post('/api/auth/login', loginLimiter, captchaGuard, async (req, res) => {
   const email = sanitizeEmail(req.body?.email)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(email)
   const password = String(req.body?.password || '')
   const totpCode = sanitizeString(req.body?.totpCode, 10)
 
-  if (!username || !password || password.length > 200) return res.status(400).json({ error: 'Enter a valid username and password.' })
+  if ((!username && !email) || !password || password.length > 200) {
+    return res.status(400).json({ error: 'Enter a valid username and password.' })
+  }
 
   const user = db.prepare(
     'SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.username = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE',
-  ).get(username, email)
+  ).get(username || '', email || '')
   if (!user || !(await verifyPassword(password, user.password_hash))) {
+    return res.status(401).json({ error: 'Invalid username or password.' })
+  }
+  if (!user.email_verified_at) {
     return res.status(401).json({ error: 'Invalid username or password.' })
   }
   if (!user.company_active) return res.status(403).json({ error: 'Your company workspace is unavailable.' })
@@ -628,13 +916,16 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   res.json({ ok: true })
 })
 
-app.post('/api/auth/password-reset-request', loginLimiter, (req, res) => {
-  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
-  if (username) {
-    const user = db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
-    if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
-      db.prepare("INSERT OR IGNORE INTO password_reset_requests (company_id, user_id) VALUES (?, ?)").run(user.company_id, user.id)
-    }
+app.post('/api/auth/password-reset-request', loginLimiter, captchaGuard, (req, res) => {
+  const email = sanitizeEmail(req.body?.email)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(email)
+  const user = email
+    ? db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE email = ? COLLATE NOCASE').get(email)
+    : username
+      ? db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
+      : null
+  if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
+    db.prepare("INSERT OR IGNORE INTO password_reset_requests (company_id, user_id) VALUES (?, ?)").run(user.company_id, user.id)
   }
   res.json({ message: 'If that account can be recovered, a company admin will review the request.' })
 })
@@ -653,7 +944,33 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
   })
 })
 
-app.post('/api/auth/reset-password', loginLimiter, async (req, res) => {
+app.get('/api/workspace/entitlements', requireAuth, (req, res) => {
+  const {
+    id,
+    name,
+    plan,
+    source,
+    trial_ends_at: trialEndsAt,
+    subscription_period: subscriptionPeriod,
+    current_period_ends_at: currentPeriodEndsAt,
+    subscription_status: subscriptionStatus,
+  } = req.workspace
+  res.json({
+    workspace: {
+      id,
+      name,
+      plan,
+      source,
+      trialEndsAt,
+      subscriptionPeriod,
+      currentPeriodEndsAt,
+      subscriptionStatus,
+    },
+    entitlements: req.entitlements,
+  })
+})
+
+app.post('/api/auth/reset-password', loginLimiter, captchaGuard, async (req, res) => {
   const email = sanitizeEmail(req.body?.email)
   const token = sanitizeString(req.body?.token, 64)
   const newPassword = String(req.body?.newPassword || '')
@@ -737,7 +1054,7 @@ app.get('/api/users', requireAuth, (req, res) => {
   res.json({ users: rows.map(sanitizeUser) })
 })
 
-app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), async (req, res) => {
+app.post('/api/users', requireAuth, requireRole('superuser', 'admin'), requireWorkerCapacity, async (req, res) => {
   const name = sanitizeString(req.body?.name, 100)
   const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
   const email = sanitizeEmail(req.body?.email)
@@ -1045,7 +1362,9 @@ app.put('/api/users/:id/availability', requireAuth, requireRole('superuser', 'ad
   const { entries = [] } = req.body || {}
   db.prepare('DELETE FROM worker_availability WHERE user_id = ? AND company_id = ?').run(userId, req.user.company_id)
   const insert = db.prepare(
-    'INSERT INTO worker_availability (company_id, user_id, day_of_week, start_time, end_time, is_off
+    `INSERT INTO worker_availability (
+      company_id, user_id, day_of_week, start_time, end_time, is_off, pto_date, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   for (const e of entries) {
     insert.run(
