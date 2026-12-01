@@ -53,6 +53,63 @@ const addColumnIfMissing = (table, column, definition) => {
   }
 }
 
+const migrateCompanyPlanModel = () => {
+  const companyColumns = db.prepare('PRAGMA table_info(companies)').all().map((column) => column.name)
+  const companySchema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'companies'").get()?.sql || ''
+  if (companyColumns.includes('source') && companySchema.includes("'managed'")) return
+
+  db.pragma('foreign_keys = OFF')
+  try {
+    db.transaction(() => {
+      for (const table of tenantTables) {
+        db.exec(`DROP TRIGGER IF EXISTS require_${table}_company_insert`)
+        db.exec(`DROP TRIGGER IF EXISTS require_${table}_company_update`)
+      }
+      db.exec(`
+        CREATE TABLE companies_plan_migration (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+          serial_hash TEXT UNIQUE,
+          active INTEGER NOT NULL DEFAULT 1,
+          slug TEXT,
+          plan_source TEXT NOT NULL DEFAULT 'invited' CHECK (plan_source IN ('invited', 'self_serve')),
+          plan TEXT NOT NULL DEFAULT 'managed' CHECK (plan IN ('managed', 'trial', 'active', 'expired')),
+          source TEXT NOT NULL DEFAULT 'invited' CHECK (source IN ('invited', 'self_signup')),
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('trialing', 'active', 'past_due', 'expired', 'suspended')),
+          trial_ends_at TEXT,
+          subscription_period TEXT CHECK (subscription_period IN ('1m', '3m', '6m', '12m') OR subscription_period IS NULL),
+          current_period_ends_at TEXT,
+          subscription_status TEXT,
+          seat_limit INTEGER NOT NULL DEFAULT 0,
+          brand_color TEXT NOT NULL DEFAULT '#14151A',
+          logo_data_url TEXT NOT NULL DEFAULT '',
+          support_contact_name TEXT NOT NULL DEFAULT '',
+          support_contact_link TEXT NOT NULL DEFAULT '',
+          status_changed_at TEXT NOT NULL DEFAULT '',
+          created_by INTEGER REFERENCES users(id),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO companies_plan_migration (
+          id, name, serial_hash, active, slug, plan_source, plan, source, status,
+          trial_ends_at, subscription_period, current_period_ends_at, subscription_status,
+          seat_limit, brand_color, logo_data_url, support_contact_name, support_contact_link,
+          status_changed_at, created_by, created_at
+        )
+        SELECT
+          id, name, serial_hash, active, slug, plan_source, 'managed', 'invited', status,
+          trial_ends_at, subscription_period, current_period_ends_at, subscription_status,
+          seat_limit, brand_color, logo_data_url, support_contact_name, support_contact_link,
+          status_changed_at, created_by, created_at
+        FROM companies;
+        DROP TABLE companies;
+        ALTER TABLE companies_plan_migration RENAME TO companies;
+      `)
+    })()
+  } finally {
+    db.pragma('foreign_keys = ON')
+  }
+}
+
 const tenantTables = [
   'users',
   'password_reset_requests',
@@ -106,9 +163,13 @@ export const initDb = () => {
       active INTEGER NOT NULL DEFAULT 1,
       slug TEXT,
       plan_source TEXT NOT NULL DEFAULT 'invited' CHECK (plan_source IN ('invited', 'self_serve')),
-      plan TEXT NOT NULL DEFAULT 'partner' CHECK (plan IN ('partner', 'trial', 'starter', 'team', 'business')),
+      plan TEXT NOT NULL DEFAULT 'managed' CHECK (plan IN ('managed', 'trial', 'active', 'expired')),
+      source TEXT NOT NULL DEFAULT 'invited' CHECK (source IN ('invited', 'self_signup')),
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('trialing', 'active', 'past_due', 'expired', 'suspended')),
       trial_ends_at TEXT,
+      subscription_period TEXT CHECK (subscription_period IN ('1m', '3m', '6m', '12m') OR subscription_period IS NULL),
+      current_period_ends_at TEXT,
+      subscription_status TEXT,
       seat_limit INTEGER NOT NULL DEFAULT 0,
       brand_color TEXT NOT NULL DEFAULT '#14151A',
       logo_data_url TEXT NOT NULL DEFAULT '',
@@ -745,6 +806,33 @@ export const initDb = () => {
   db.exec('CREATE INDEX IF NOT EXISTS idx_page_views_company_created ON page_views(company_id, created_at)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_user_reports_company_created ON user_reports(company_id, created_at)')
 
+  addColumnIfMissing('companies', 'serial_hash', 'TEXT')
+  addColumnIfMissing('companies', 'active', 'INTEGER NOT NULL DEFAULT 1')
+  addColumnIfMissing('companies', 'slug', 'TEXT')
+  addColumnIfMissing('companies', 'plan_source', "TEXT NOT NULL DEFAULT 'invited'")
+  addColumnIfMissing('companies', 'plan', "TEXT NOT NULL DEFAULT 'managed'")
+  addColumnIfMissing('companies', 'source', "TEXT NOT NULL DEFAULT 'invited' CHECK (source IN ('invited', 'self_signup'))")
+  addColumnIfMissing('companies', 'status', "TEXT NOT NULL DEFAULT 'active'")
+  addColumnIfMissing('companies', 'trial_ends_at', 'TEXT')
+  addColumnIfMissing('companies', 'subscription_period', "TEXT CHECK (subscription_period IN ('1m', '3m', '6m', '12m') OR subscription_period IS NULL)")
+  addColumnIfMissing('companies', 'current_period_ends_at', 'TEXT')
+  addColumnIfMissing('companies', 'subscription_status', 'TEXT')
+  addColumnIfMissing('companies', 'seat_limit', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing('companies', 'brand_color', "TEXT NOT NULL DEFAULT '#14151A'")
+  addColumnIfMissing('companies', 'logo_data_url', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'support_contact_name', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'support_contact_link', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'status_changed_at', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing('companies', 'created_by', 'INTEGER REFERENCES users(id)')
+  addColumnIfMissing('companies', 'created_at', "TEXT NOT NULL DEFAULT ''")
+
+  db.exec("UPDATE companies SET plan_source = 'invited' WHERE plan_source IS NULL OR plan_source = ''")
+  db.exec("UPDATE companies SET status = 'active' WHERE status IS NULL OR status = ''")
+  db.exec("UPDATE companies SET status_changed_at = datetime('now') WHERE status_changed_at IS NULL OR status_changed_at = ''")
+  db.exec("UPDATE companies SET created_at = datetime('now') WHERE created_at IS NULL OR created_at = ''")
+
+  migrateCompanyPlanModel()
+
   db.exec(`
     CREATE TRIGGER IF NOT EXISTS prevent_company_delete
     BEFORE DELETE ON companies
@@ -766,23 +854,6 @@ export const initDb = () => {
       SELECT RAISE(ABORT, 'The platform superuser workspace cannot be deactivated');
     END;
   `)
-
-  addColumnIfMissing('companies', 'slug', 'TEXT')
-  addColumnIfMissing('companies', 'plan_source', "TEXT NOT NULL DEFAULT 'invited'")
-  addColumnIfMissing('companies', 'plan', "TEXT NOT NULL DEFAULT 'partner'")
-  addColumnIfMissing('companies', 'status', "TEXT NOT NULL DEFAULT 'active'")
-  addColumnIfMissing('companies', 'trial_ends_at', 'TEXT')
-  addColumnIfMissing('companies', 'seat_limit', 'INTEGER NOT NULL DEFAULT 0')
-  addColumnIfMissing('companies', 'brand_color', "TEXT NOT NULL DEFAULT '#14151A'")
-  addColumnIfMissing('companies', 'logo_data_url', "TEXT NOT NULL DEFAULT ''")
-  addColumnIfMissing('companies', 'support_contact_name', "TEXT NOT NULL DEFAULT ''")
-  addColumnIfMissing('companies', 'support_contact_link', "TEXT NOT NULL DEFAULT ''")
-  addColumnIfMissing('companies', 'status_changed_at', "TEXT NOT NULL DEFAULT ''")
-
-  db.exec("UPDATE companies SET plan_source = 'invited' WHERE plan_source IS NULL OR plan_source = ''")
-  db.exec("UPDATE companies SET plan = 'partner' WHERE plan IS NULL OR plan = ''")
-  db.exec("UPDATE companies SET status = 'active' WHERE status IS NULL OR status = ''")
-  db.exec("UPDATE companies SET status_changed_at = datetime('now') WHERE status_changed_at IS NULL OR status_changed_at = ''")
 
   const slugBase = (name) => String(name || 'company').trim().toLowerCase()
     .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')

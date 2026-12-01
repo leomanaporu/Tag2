@@ -23,6 +23,7 @@ try {
     '--test',
     'tests/system.test.js',
     'tests/security.test.js',
+    'tests/plan-migration.test.js',
     'tests/auth-workflows.test.js',
   ], {
     cwd: projectRoot,
