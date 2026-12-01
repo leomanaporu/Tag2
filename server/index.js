@@ -15,6 +15,7 @@ import {
   isLimitReached,
   requireLimit,
 } from './entitlements.js'
+import { BILLING_CURRENCY, calculatePrice, PRICE_OPTIONS } from './pricing.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
@@ -443,6 +444,13 @@ const publicPortalLimiter = rateLimit({
 })
 
 app.use('/api/', generalApiLimiter)
+
+app.get('/api/pricing', (_req, res) => {
+  res.json({
+    currency: BILLING_CURRENCY,
+    plans: Object.keys(PRICE_OPTIONS).map((period) => calculatePrice(period)),
+  })
+})
 
 // --- AUTH & SECURITY (#31 - #37) ---
 const googleClientId = String(process.env.GOOGLE_CLIENT_ID || '').trim()

@@ -66,6 +66,7 @@ before(async () => {
       TASKIT_SUPERUSER_PASSWORD: ownerPassword,
       TASKIT_SUPERUSER_NAME: 'Entitlements Test Owner',
       TASKIT_SUPERUSER_ENTRANCE_PASSWORD: '',
+      BILLING_CURRENCY: 'PHP',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -90,6 +91,23 @@ after(async () => {
     await new Promise((resolve) => server.once('exit', resolve))
   }
   await rm(temporaryDirectory, { recursive: true, force: true })
+})
+
+test('serves calculated pricing publicly without authentication', async () => {
+  const response = await fetch(`${baseUrl}/api/pricing`)
+  assert.equal(response.status, 200)
+  const data = await response.json()
+  assert.equal(data.currency, 'PHP')
+  assert.deepEqual(data.plans.map(({ period, amountMajor, amountMinor }) => ({
+    period,
+    amountMajor,
+    amountMinor,
+  })), [
+    { period: '1m', amountMajor: 299, amountMinor: 29900 },
+    { period: '3m', amountMajor: 852, amountMinor: 85200 },
+    { period: '6m', amountMajor: 1615, amountMinor: 161500 },
+    { period: '12m', amountMajor: 3050, amountMinor: 305000 },
+  ])
 })
 
 test('enforces workspace plans without crossing tenant boundaries', async () => {
