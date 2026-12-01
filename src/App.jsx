@@ -73,6 +73,9 @@ export default function App() {
   const [taskActionError, setTaskActionError] = useState('')
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchResults, setSearchResults] = useState([])
   const showToast = useToast()
   
   // Modals & form state
@@ -693,7 +696,7 @@ export default function App() {
         <header className="taskit-topbar">
           <label className="global-search" aria-label="Search tasks, customers, and team">
             <Icon name="search" />
-            <input type="search" readOnly placeholder="Search tasks, customers, team..." onFocus={() => setSearchOpen(true)} onClick={() => setSearchOpen(true)} />
+            <input type="search" placeholder="Search tasks, customers, team..." value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} onFocus={() => setSearchOpen(true)} onClick={() => setSearchOpen(true)} />
             <kbd>Ctrl K</kbd>
           </label>
           <div className="topbar-actions">
@@ -975,8 +978,9 @@ export default function App() {
                         </tbody>
                       </table>
                     </div>
+                    <p className="keyboard-table-hint" aria-hidden="true">↑/↓ select · Enter open</p>
                     <div className="task-mobile-list">
-                      {taskRows.map((task) => {
+                    {taskRows.map((task) => {
                         const overdue = task.status !== 'Finished' && task.status !== 'Cancelled' && task.date < taskToday
                         const statusLabel = task.status === 'Finished' ? 'Finished' : task.status === 'Cancelled' ? 'Cancelled' : overdue ? 'Overdue' : task.status === 'In Action' ? 'In progress' : !task.assigned_to && !task.assignee ? 'Needs technician' : 'Scheduled'
                         const statusTone = statusLabel === 'Overdue' ? 'overdue' : statusLabel === 'In progress' ? 'progress' : statusLabel === 'Needs technician' ? 'technician' : statusLabel === 'Cancelled' ? 'cancelled' : 'done'
@@ -1063,6 +1067,8 @@ export default function App() {
             onRefresh={refreshData}
             companySerial={generatedCompanySerial}
             onCompanySerialChange={setGeneratedCompanySerial}
+            theme={theme}
+            onThemeChange={setTheme}
           />
         )}
 
@@ -1098,6 +1104,7 @@ export default function App() {
               </button>
             )}
            
+
             <div className="mobile-theme-row"><span>Theme</span><div className="segmented-control compact-theme-control" role="group" aria-label="Theme">
               {[['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']].map(([value, label]) => <button key={value} type="button" aria-pressed={theme === value} className={theme === value ? 'selected' : ''} onClick={() => setTheme(value)}>{label}</button>)}
             </div></div>

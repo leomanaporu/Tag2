@@ -1,18 +1,12 @@
-const CACHE_NAME = 'taskit-cache-v3'
-const PRECACHE = ['/', '/index.html', '/favicon.svg']
+const CACHE_NAME = 'taskit-cache-v4'
+const PRECACHE = ['./', './index.html', './favicon.svg']
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting())
-  )
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
-  )
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))).then(() => self.clients.claim()))
 })
 
 self.addEventListener('fetch', (event) => {
@@ -27,27 +21,25 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone()
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy))
-          }
-          return response
-        })
-        .catch(async () => (await caches.match(event.request)) || caches.match('/index.html'))
-    )
+    event.respondWith(fetch(event.request).then((response) => {
+      if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put(event.request, response.clone()))
+      return response
+    }).catch(async () => (await caches.match(event.request)) || caches.match('./index.html')))
     return
   }
 
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
+  if (url.origin === self.location.origin) {
+    event.respondWith(caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(event.request)
       const network = fetch(event.request).then((response) => {
-        if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put(event.request, response.clone()))
+        if (response.ok) cache.put(event.request, response.clone())
         return response
       }).catch(() => cached)
-      return cached || network
-    })
-  )
+      if (cached) {
+        event.waitUntil(network)
+        return cached
+      }
+      return network
+    }))
+  }
 })

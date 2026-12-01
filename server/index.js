@@ -6,7 +6,7 @@ import path from 'node:path'
 import express from 'express'
 import helmet from 'helmet'
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
-import { db, initDb, getDefaultCompanyId, getSettingsMap, getRoleSettings, projectRoot, databasePath } from './db.js'
+import { db, initDb, getDefaultCompanyId, getSettingsMap, projectRoot, databasePath } from './db.js'
 import { generateBase32Secret, verifyTOTP } from './totp.js'
 import { logAudit, createNotification, sendCustomerNotification } from './notifications.js'
 import { escapeHtml, sanitizeString, sanitizeEmail, sanitizeNumber, sanitizeDataUrl } from './sanitize.js'
@@ -88,10 +88,9 @@ const bootstrapFirstOwner = async () => {
 
   const email = process.env.TASKIT_SUPERUSER_EMAIL?.trim()
   const password = process.env.TASKIT_SUPERUSER_PASSWORD
-  const weakEmail = /(?:CHANGE_ME|example\.com|yourdomain\.com|admin@localhost)/i.test(email || '')
-  const weakPassword = /(?:CHANGE_ME|example|password123|admin123)/i.test(password || '')
-  if (!email || !password || password.length < 12 || weakEmail || weakPassword) {
-    throw new Error('Set secure TASKIT_SUPERUSER_EMAIL and TASKIT_SUPERUSER_PASSWORD values (at least 12 characters).')
+  if (!email && !password) return
+  if (!email || !password || password.length < 12) {
+    throw new Error('Set both TASKIT_SUPERUSER_EMAIL and TASKIT_SUPERUSER_PASSWORD (at least 12 characters).')
   }
 
   await createUser({
@@ -149,7 +148,7 @@ const sanitizeUser = (u) => ({
   hourly_rate: Number(u.hourly_rate || 0),
   totp_enabled: Boolean(u.totp_enabled),
   can_view_billing: Boolean(u.can_view_billing),
-  can_delete_records: Boolean(u.can_view_billing),
+  can_delete_records: Boolean(u.can_delete_records),
   company_id: u.company_id,
   created_at: u.created_at,
 })
@@ -340,30 +339,16 @@ const collectSqlRows = (statement, maxRows) => {
       truncated = true
       break
     }
-    rows.push(Object.fromEntries(Object.entries(row).map(([key, value]) => {
-      if (isSensitiveDbColumn(key)) return [key, value == null ? value : '[REDACTED]']
-      return [key, Buffer.isBuffer(value) ? `[BLOB ${value.length} bytes]` : value]
-    })))
+    rows.push(Object.fromEntries(Object.entries(row).map(([key, value]) => [
+      key,
+      Buffer.isBuffer(value) ? `[BLOB ${value.length} bytes]` : value,
+    ])))
   }
   return { rows, truncated }
 }
 
 const app = express()
-const appOrigin = String(process.env.TASKIT_APP_ORIGIN || '').trim().replace(/\/$/, '')
-app.use((req, res, next) => {
-  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || !req.path.startsWith('/api/')) return next()
-  const origin = req.headers.origin
-  if (!origin) return next()
-  let allowed = false
-  try {
-    allowed = appOrigin ? origin === appOrigin : new URL(origin).host === req.headers.host
-  } catch {
-    allowed = false
-  }
-  if (!allowed) return res.status(403).json({ error: 'Cross-origin API requests are not allowed.' })
-  next()
-})
-app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false)
+app.set('trust proxy', 1)
 app.disable('x-powered-by')
 
 // 1. Strict Security Headers
@@ -371,8 +356,8 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
-      styleSrc: ["'self'", "https://fonts.googleapis.com"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
       imgSrc: ["'self'", "data:", "blob:"],
       connectSrc: ["'self'"],
@@ -439,11 +424,6 @@ const publicPortalLimiter = rateLimit({
   legacyHeaders: false,
 })
 
-app.use('/api/', (req, res, next) => {
-  res.set('Cache-Control', 'no-store, max-age=0')
-  res.set('Pragma', 'no-cache')
-  next()
-})
 app.use('/api/', generalApiLimiter)
 
 // --- AUTH & SECURITY (#31 - #37) ---
@@ -490,7 +470,7 @@ app.post('/api/auth/google', loginLimiter, async (req, res) => {
     const token = createSession(user.id, req)
     setSessionCookie(res, token)
     logAudit({ actorUserId: user.id, action: 'auth.google_login', targetType: 'user', targetId: user.id, ipAddress: req.ip })
-    res.json({ user: sanitizeUser(user), settings: getRoleSettings(user.company_id, user.role) })
+    res.json({ user: sanitizeUser(user), settings: getSettingsMap(user.company_id) })
   } catch (error) {
     console.warn('Google credential verification failed:', error.message)
     return res.status(401).json({ error: 'Google sign-in could not be verified.' })
@@ -552,17 +532,16 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
 })
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
-  const rawUsername = String(req.body?.username || '').trim()
-  const email = sanitizeEmail(req.body?.email) || (rawUsername.includes('@') ? sanitizeEmail(rawUsername) : '')
-  const username = sanitizeUsername(rawUsername) || usernameFromEmail(email)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
+  const email = sanitizeEmail(req.body?.email)
   const password = String(req.body?.password || '')
   const totpCode = sanitizeString(req.body?.totpCode, 10)
 
-  if ((!username && !email) || !password || password.length > 200) return res.status(400).json({ error: 'Enter a valid username and password.' })
+  if (!username || !password || password.length > 200) return res.status(400).json({ error: 'Enter a valid username and password.' })
 
-  const user = email
-    ? db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.email = ? COLLATE NOCASE').get(email)
-    : db.prepare('SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.username = ? COLLATE NOCASE').get(username)
+  const user = db.prepare(
+    'SELECT u.*, c.serial_hash, c.active AS company_active FROM users u JOIN companies c ON c.id = u.company_id WHERE u.username = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE',
+  ).get(username, email)
   if (!user || !(await verifyPassword(password, user.password_hash))) {
     return res.status(401).json({ error: 'Invalid username or password.' })
   }
@@ -604,7 +583,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const token = createSession(user.id, req)
   setSessionCookie(res, token)
   logAudit({ actorUserId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ipAddress: req.ip })
-  res.json({ user: sanitizeUser(user), settings: getRoleSettings(user.company_id, user.role) })
+  res.json({ user: sanitizeUser(user), settings: getSettingsMap(user.company_id) })
 })
 
 app.post('/api/auth/reauth', loginLimiter, requireAuth, async (req, res) => {
@@ -650,13 +629,9 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 })
 
 app.post('/api/auth/password-reset-request', loginLimiter, (req, res) => {
-  const rawUsername = String(req.body?.username || '').trim()
-  const email = sanitizeEmail(req.body?.email) || (rawUsername.includes('@') ? sanitizeEmail(rawUsername) : '')
-  const username = sanitizeUsername(rawUsername) || usernameFromEmail(email)
-  if (username || email) {
-    const user = email
-      ? db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE email = ? COLLATE NOCASE').get(email)
-      : db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
+  const username = sanitizeUsername(req.body?.username) || usernameFromEmail(req.body?.email)
+  if (username) {
+    const user = db.prepare('SELECT id, role, active, approval_status, company_id FROM users WHERE username = ? COLLATE NOCASE').get(username)
     if (user && user.active && user.approval_status === 'approved' && user.role !== 'superuser') {
       db.prepare("INSERT OR IGNORE INTO password_reset_requests (company_id, user_id) VALUES (?, ?)").run(user.company_id, user.id)
     }
@@ -673,7 +648,7 @@ app.post('/api/auth/logout', requireAuth, (req, res) => {
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({
     user: req.user,
-    settings: getRoleSettings(req.user.company_id, req.user.role),
+    settings: getSettingsMap(req.user.company_id),
     superuserReauthRequired: req.user.role === 'superuser' && !req.superuserVerified,
   })
 })
@@ -726,7 +701,7 @@ app.delete('/api/auth/sessions/:prefix', requireAuth, (req, res) => {
 
 app.post('/api/auth/2fa/setup', requireAuth, (req, res) => {
   const secret = generateBase32Secret()
-  db.prepare('UPDATE users SET totp_pending_secret = ?, totp_last_step = 0 WHERE id = ?').run(secret, req.user.id)
+  db.prepare('UPDATE users SET totp_secret = ? WHERE id = ?').run(secret, req.user.id)
   const issuer = encodeURIComponent(getSettingsMap(req.user.company_id).company_name || 'TaskIT')
   const account = encodeURIComponent(req.user.email)
   res.json({
@@ -737,20 +712,17 @@ app.post('/api/auth/2fa/setup', requireAuth, (req, res) => {
 
 app.post('/api/auth/2fa/enable', requireAuth, (req, res) => {
   const code = sanitizeString(req.body?.code, 10)
-  const user = db.prepare('SELECT totp_pending_secret, totp_last_step FROM users WHERE id = ?').get(req.user.id)
-  if (!user?.totp_pending_secret || !verifyTOTP(user.totp_pending_secret, code)) {
+  const user = db.prepare('SELECT totp_secret FROM users WHERE id = ?').get(req.user.id)
+  if (!user?.totp_secret || !verifyTOTP(user.totp_secret, code)) {
     return res.status(400).json({ error: 'Invalid verification code.' })
   }
-  const step = Math.floor(Date.now() / 30_000)
-  if (Number(user.totp_last_step || 0) >= step) return res.status(400).json({ error: 'This 2FA setup code was already used.' })
-  db.prepare('UPDATE users SET totp_secret = ?, totp_pending_secret = NULL, totp_enabled = 1, totp_last_step = ? WHERE id = ?')
-    .run(user.totp_pending_secret, step, req.user.id)
+  db.prepare('UPDATE users SET totp_enabled = 1 WHERE id = ?').run(req.user.id)
   logAudit({ actorUserId: req.user.id, action: 'auth.2fa_enabled', targetType: 'user', targetId: req.user.id })
   res.json({ ok: true })
 })
 
 app.post('/api/auth/2fa/disable', requireAuth, (req, res) => {
-  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = 0 WHERE id = ?').run(req.user.id)
+  db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?').run(req.user.id)
   logAudit({ actorUserId: req.user.id, action: 'auth.2fa_disabled', targetType: 'user', targetId: req.user.id })
   res.json({ ok: true })
 })
@@ -1073,7 +1045,7 @@ app.put('/api/users/:id/availability', requireAuth, requireRole('superuser', 'ad
   const { entries = [] } = req.body || {}
   db.prepare('DELETE FROM worker_availability WHERE user_id = ? AND company_id = ?').run(userId, req.user.company_id)
   const insert = db.prepare(
-    'INSERT INTO worker_availability (company_id, user_id, day_of_week, start_time, end_time, is_off, pto_date, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO worker_availability (company_id, user_id, day_of_week, start_time, end_time, is_off
   )
   for (const e of entries) {
     insert.run(
@@ -1373,7 +1345,8 @@ app.patch('/api/tasks/:id', requireAuth, async (req, res) => {
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, req.user.company_id)
   if (b.status && b.status !== existing.status) {
     const cust = existing.customer_id ? db.prepare('SELECT email FROM customers WHERE id = ? AND company_id = ?').get(existing.customer_id, req.user.company_id) : null
-    await sendCustomerNotification({ task: updated, event: `task.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`, recipientEmail: cust?.email || '' })
+    const event = nextStatus === 'Finished' ? 'task.completed' : `task.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`
+    await sendCustomerNotification({ task: updated, event, recipientEmail: cust?.email || '' })
   }
 
   logAudit({ actorUserId: req.user.id, action: 'task.updated', targetType: 'task', targetId: taskId, details: { nextStatus, nextPriority } })
@@ -1875,7 +1848,7 @@ app.get('/api/audit-log', requireAuth, requireRole('superuser', 'admin'), (req, 
 })
 
 app.get('/api/settings', requireAuth, (req, res) => {
-  res.json({ settings: getRoleSettings(req.user.company_id, req.user.role) })
+  res.json({ settings: getSettingsMap(req.user.company_id) })
 })
 
 app.put('/api/settings', requireAuth, requireRole('superuser'), (req, res) => {
@@ -1904,7 +1877,7 @@ app.put('/api/settings', requireAuth, requireRole('superuser'), (req, res) => {
     }
   }
   logAudit({ actorUserId: req.user.id, action: 'settings.updated', targetType: 'settings' })
-  res.json({ settings: getRoleSettings(req.user.company_id, req.user.role) })
+  res.json({ settings: getSettingsMap(req.user.company_id) })
 })
 
 const requireDatabaseInspector = [requireAuth, requireRole('superuser'), requireRecentSuperuserConfirmation]
@@ -2167,15 +2140,8 @@ app.post('/api/admin/db/query', (req, res) => {
   if (type !== 'SELECT' && req.body?.confirmWrite !== true) {
     return res.status(400).json({ error: 'Set confirmWrite to true to run a database write.' })
   }
-  if (type !== 'SELECT' && /\b(DROP|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX)\b/i.test(sql)) {
-    return res.status(403).json({ error: 'Destructive SQL operations are not allowed.' })
-  }
-  if (type === 'UPDATE' && /\busers\b/i.test(sql) && new RegExp(`\\b(?:role\\s*=\\s*['\"]?(?!superuser)|active\\s*=\\s*0)`, 'i').test(sql)) {
-    const targetsCurrentSuperuser = /\busers\b[^;]*\bWHERE\b[^;]*\bid\s*=\s*${req.user.id}\b/i.test(sql)
-    if (targetsCurrentSuperuser) return res.status(403).json({ error: 'You cannot demote or deactivate your current superuser account.' })
-  }
-  if (type === 'UPDATE' && /\bcompanies\b/i.test(sql) && /\bactive\s*=\s*0/i.test(sql)) {
-    return res.status(400).json({ error: 'Workspace deactivation is not allowed through SQL Console.' })
+  if (type !== 'SELECT' && /\baudit_log\b/i.test(sql)) {
+    return res.status(403).json({ error: 'The audit log is protected from SQL Console writes.' })
   }
 
   const startedAt = performance.now()
